@@ -29,6 +29,14 @@ struct EngineSettings
 
 /** ST MB's whole signal path, independent of AudioProcessor (offline testable).
 
+    input gain -> lookahead delay -> bands -> mix -> solo / mute -> output gain -> bypass. Every band has a Detector that
+    hears the input (or the side chain) and writes its gain change into a short history; the audio reads it with the delay
+    that makes the band's lookahead right.
+      - Zero Latency: each band is a pair of shelves in series (BandShelves), so nothing is split and nothing is added up.
+      - Linear Phase: LinearSplitter cuts the bands' ranges out, and output = delayed input + sum of (gain - 1) * range.
+    With oversampling only the *change* of the signal goes through the resamplers; the signal itself is just delayed. The
+    factor is held back where the rate would pass 400 kHz (4x works as 2x at 176.4 and 192 kHz).
+
     Bands sit anywhere in the spectrum, with or without gaps; what no band covers passes untouched. With no band used (or
     all gains at 0 dB) the output equals the delayed input.
 
@@ -55,6 +63,10 @@ public:
 
     void setSettings (const EngineSettings&) noexcept;
 
+    /** While the host renders offline, Linear Phase designs its filters inside process() (may lock and allocate), so a
+        bounce has every edge movement in its place. Live (the default) they follow a few ms later from a worker thread. */
+    void setOffline (bool shouldBeOffline) noexcept;
+
     /** Processes `main` in place (n <= maxBlockSize). `sidechain` may be null or have 0 channels (then the side-chain
         sources hear silence). */
     void process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<float>* sidechain, int n) noexcept;
@@ -65,7 +77,7 @@ public:
     /** Meters per band, written by the audio thread, read by any thread. */
     struct BandMeter
     {
-        std::atomic<float> gainChangeDb { 0.0f };   // strongest change of the last chunk: < 0 down, > 0 up
+        std::atomic<float> gainChangeDb { 0.0f };   // strongest change of the last chunk: < 0 down, > 0 up; 0 while the band or everything is bypassed
         std::atomic<float> levelDb { -120.0f };     // what the band's detector hears
     };
     std::array<BandMeter, kMaxBands> meters;
