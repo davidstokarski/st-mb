@@ -29,12 +29,6 @@ namespace
         return found;
     }
 
-    /** Tells the engine whether the host renders offline, if it wants to know. */
-    template <typename E> void tellOffline (E& engine, bool offline) noexcept
-    {
-        if constexpr (requires { engine.setOffline (offline); }) engine.setOffline (offline);
-    }
-
     /** An edge pair the engine can work with, whatever automation or a session made of it: both inside the range, at
         least the narrowest band apart. */
     void tidyEdges (float& low, float& high) noexcept
@@ -207,7 +201,7 @@ void StMbProcessor::process (juce::AudioBuffer<float>& buffer, bool forceBypass)
     for (int c = 0; c < juce::jmin (2, sc.getNumChannels()); ++c) silenceBroken (sc.getWritePointer (c), total);
 
     if (resetWanted.exchange (false)) engine.reset();
-    tellOffline (engine, isNonRealtime());
+    engine.setOffline (isNonRealtime());   // linear phase then waits for its filters instead of following them
 
     inputMeter.push (main.getArrayOfReadPointers(), channels, total);
     preAnalyzer.push (main.getArrayOfReadPointers(), channels, total);
