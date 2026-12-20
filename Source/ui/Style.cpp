@@ -22,16 +22,16 @@ void applyTheme()
     t.text = juce::Colour (0xffeeedf1);
     t.textDim = juce::Colour (0xffa3a1aa);
     t.textFaint = juce::Colour (0xff8f8d97);
-    t.spectrum = juce::Colour (0xffd9d7e0);       // level history and meters
-    t.curve = juce::Colour (0xfff4f1f8);          // the knee curve
-    t.accent = juce::Colour (0xffe6dccd);         // warm white: knobs, threshold, what is switched on
+    t.spectrum = juce::Colour (0xffd9d7e0);       // the analyser where no band is
+    t.curve = juce::Colour (0xfff4f1f8);          // the gain line
+    t.accent = juce::Colour (0xffe6dccd);         // warm white: what is switched on and belongs to no band
     t.accent2 = juce::Colour (0xffe6dccd);
     t.danger = juce::Colour (0xffe9857c);         // clipping and destructive states only
     t.positive = juce::Colour (0xff5b9bf0);       // upward gain
     t.warning = juce::Colour (0xffd8d04f);
 }
 
-juce::Colour dialWell() { const auto& t = st::Theme::get(); return t.bg0.interpolatedWith (t.bg1, 0.25f); }
+juce::Colour dialWell() { const auto& t = st::Theme::get(); return t.bg0.interpolatedWith (t.bg1, 0.6f); }
 juce::Colour dialTick() { const auto& t = st::Theme::get(); return t.silkTick.interpolatedWith (t.bg0, 0.15f); }
 
 void paintBackdrop (juce::Graphics& g, juce::Rectangle<float> r, float headerHeight, float footerHeight)
@@ -88,6 +88,25 @@ void textOn (juce::Graphics& g, const juce::String& text, const juce::Font& font
     juce::GlyphArrangement ga;
     ga.addLineOfText (font, text, centreX - w * 0.5f, baseline);
     ga.draw (g);
+}
+
+void textAt (juce::Graphics& g, const juce::String& text, const juce::Font& font, float x, float baseline)
+{
+    juce::GlyphArrangement ga;
+    ga.addLineOfText (font, text, x, baseline);
+    ga.draw (g);
+}
+
+void paintTab (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour tint, float lit, float hover)
+{
+    const auto& t = st::Theme::get();
+    constexpr float radius = 6.4f;
+    const auto light = juce::Colours::white;
+    const auto fill = t.bg3.interpolatedWith (tint.interpolatedWith (t.silkFace, 0.75f), lit).interpolatedWith (light, 0.06f * hover);
+    g.setColour (fill.withAlpha (0.92f));
+    g.fillRoundedRectangle (r, radius);
+    g.setColour (light.withAlpha (0.13f + 0.07f * hover).interpolatedWith (tint.withAlpha (0.5f + 0.2f * hover), lit));
+    g.drawRoundedRectangle (r, radius, 0.8f);
 }
 
 } // namespace stmb::style
