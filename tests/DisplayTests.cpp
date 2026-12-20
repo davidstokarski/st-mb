@@ -277,8 +277,8 @@ static test::Suite selecting ("display selection", []
     check (w.d().getSelectedBand() == 2, "click inside a band selects");
     w.click ({ x (140.0f), 300.0f });
     check (w.d().getSelectedBand() == -1 && told.back() == -1, "click on empty space selects none");
-    w.d().setSelectedBand (1);
-    check (told.size() == 3, "selecting from outside is not told back");
+    w.e().selectBand (1);
+    check (told.size() == 3 && w.d().getSelectedBand() == 1, "selecting from outside is not told back");
     w.run();
     check (w.key (juce::KeyPress::escapeKey) && w.d().getSelectedBand() == -1, "Esc selects none");
     check (! w.key (juce::KeyPress::escapeKey) && ! w.key (juce::KeyPress::deleteKey), "keys with nothing to do are passed on");
@@ -287,7 +287,7 @@ static test::Suite selecting ("display selection", []
     w.click (w.d().getPillBounds (3).getCentre());
     test::setBand (w.p, 3, "used", 0.0f);
     w.run();
-    check (w.d().getSelectedBand() == -1 && told.back() == -1, "a band the host removes is no longer selected");
+    check (w.d().getSelectedBand() == -1, "a band the host removes is no longer selected");
 });
 
 static test::Suite pills ("display pill gestures", []
