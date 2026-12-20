@@ -158,6 +158,7 @@ void BandDisplay::tick (double dt)
     bool over = updatePlus (motion);
     over = updateReadouts (motion) || over;
     over = updateListen (motion) || over;
+    over = placeBubble() || over;
     over = bubble.tick (motion, 16.0f) || over;
     ready = true;
     updateMeter (dt);
@@ -1007,10 +1008,39 @@ void BandDisplay::paintMeter (juce::Graphics& g)
 void BandDisplay::showBubble (const juce::String& text, juce::Point<float> where)
 {
     bubble.setTarget (1.0f);
+    bubblePill = -1;
+    bubbleOnLine = false;
     if (text == bubbleText && where == bubbleAt) return;
     bubbleText = text;
     bubbleAt = where;
     repaint (0, 0, juce::roundToInt (BandRaster::right), 420);
+}
+
+void BandDisplay::showBubbleAtPill (const juce::String& text, int band)
+{
+    showBubble (text, bubbleAt);
+    bubblePill = band;
+    placeBubble();
+}
+
+void BandDisplay::showBubbleOnLine (const juce::String& text, float x)
+{
+    showBubble (text, { x, bubbleAt.y });
+    bubbleOnLine = true;
+    placeBubble();
+}
+
+/** Keeps it with the pill or the line, which glide on after the last movement of the mouse. */
+bool BandDisplay::placeBubble()
+{
+    const auto before = bubbleAt;
+    if (bubblePill >= 0 && bands[(size_t) bubblePill].visible())
+    {
+        const auto pill = getPillBounds (bubblePill);
+        bubbleAt = { pill.getCentreX(), pill.getY() > 66.0f ? pill.getY() - 18.0f : pill.getBottom() + 18.0f };
+    }
+    else if (bubbleOnLine) bubbleAt.y = juce::jmax (36.0f, getLineY (bubbleAt.x) - 25.0f);
+    return bubble.current > 0.01f && bubbleAt != before;
 }
 
 void BandDisplay::paintBubble (juce::Graphics& g)
@@ -1112,7 +1142,7 @@ void BandDisplay::setHover (Hit h)
     {
         const auto& v = bands[(size_t) h.band];
         const float x = h.target == Target::edgeHigh ? v.high.current : v.low.current;
-        showBubble (st::params::formatHz (h.target == Target::edgeHigh ? juce::jmin (v.s.highHz, limits::freqMax) : v.s.lowHz), { x, getLineY (x) - 25.0f });
+        showBubbleOnLine (st::params::formatHz (h.target == Target::edgeHigh ? juce::jmin (v.s.highHz, limits::freqMax) : v.s.lowHz), x);
     }
     else bubble.setTarget (0.0f);
     repaint (0, 0, juce::roundToInt (BandRaster::right), getHeight());
@@ -1290,8 +1320,7 @@ void BandDisplay::mouseDrag (const juce::MouseEvent& e)
         const int b = pressed.band;
         touch ("Band threshold", b, { "threshold" });
         set (b, "threshold", juce::jlimit (limits::thresholdMin, limits::thresholdMax, startValue - 0.2f * travelled.y));
-        const auto pill = getPillBounds (b);
-        showBubble ("Threshold " + dbText (proc.getBandSettings (b).thresholdDb, false), { pill.getCentreX(), pill.getY() - 18.0f });
+        showBubbleAtPill ("Threshold " + dbText (proc.getBandSettings (b).thresholdDb, false), b);
     }
 }
 
@@ -1338,10 +1367,7 @@ void BandDisplay::dragPill (const juce::MouseEvent&)
 
     const auto s = proc.getBandSettings (b);
     const bool sideways = placeMoves && (! gainMoves || std::abs (travelled.x - origin.x) > std::abs (travelled.y - origin.y));
-    const auto pill = getPillBounds (b);
-    const float y = pill.getY() > 66.0f ? pill.getY() - 18.0f : pill.getBottom() + 18.0f;
-    showBubble (sideways ? st::params::formatHz (s.lowHz) + dash + st::params::formatHz (juce::jmin (s.highHz, limits::freqMax)) : dbText (s.gainDb),
-                { pill.getCentreX(), y });
+    showBubbleAtPill (sideways ? st::params::formatHz (s.lowHz) + dash + st::params::formatHz (juce::jmin (s.highHz, limits::freqMax)) : dbText (s.gainDb), b);
 }
 
 void BandDisplay::dragEdge (const juce::MouseEvent&)
@@ -1358,8 +1384,7 @@ void BandDisplay::dragEdge (const juce::MouseEvent&)
     else if (to - x < (snapsHigh ? snapPx : 0.0f)) hz = limitHigh;
     if (edgeLower >= 0) set (edgeLower, "high", hz);
     if (edgeUpper >= 0) set (edgeUpper, "low", hz);
-    const float at_ = xForHz (hz);
-    showBubble (st::params::formatHz (hz), { at_, getLineY (at_) - 25.0f });
+    showBubbleOnLine (st::params::formatHz (hz), xForHz (hz));
 }
 
 void BandDisplay::dragListen (const juce::MouseEvent&)

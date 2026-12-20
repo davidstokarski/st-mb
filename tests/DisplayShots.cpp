@@ -89,3 +89,29 @@ namespace
         d.mouseMove (st::testing::mouseEvent (d, where, 0));
     });
 }
+
+#include <st_shell/testing/st_gestures.h>
+
+namespace
+{
+    /** The pointer rests on, or drags, something. */
+    auto pointing (std::function<void (stmb::BandDisplay&)> what)
+    {
+        return [what] (StMbEditor& e) { still() (e); what (e.getDisplay()); };
+    }
+    Shot hoverEdge ("d16_hover_edge", designState, pointing ([] (auto& d) { d.mouseMove (st::testing::mouseEvent (d, { stmb::BandDisplay::xForHz (1200.0f), 300.0f })); }));
+    Shot hoverPlus ("d17_hover_plus", designState, pointing ([] (auto& d)
+    {
+        const juce::Point<float> at (stmb::BandDisplay::xForHz (1800.0f), d.getLineY (stmb::BandDisplay::xForHz (1800.0f)));
+        d.mouseMove (st::testing::mouseEvent (d, at));
+        for (int i = 0; i < 60; ++i) d.tick (1.0 / 60.0);
+        d.mouseMove (st::testing::mouseEvent (d, d.getPlusBounds().getCentre()));
+    }));
+    Shot dragPill ("d18_drag_pill", designState, pointing ([] (auto& d)
+    {
+        const auto at = d.getPillBounds (2).getCentre();
+        d.mouseDown (st::testing::mouseEvent (d, at));
+        for (float y = 0.0f; y > -50.0f; y -= 2.0f) d.mouseDrag (st::testing::mouseEvent (d, at.translated (0.0f, y)));
+    }));
+    Shot hoverJoint ("d19_hover_joint", designState, pointing ([] (auto& d) { d.mouseMove (st::testing::mouseEvent (d, d.getJointBounds (2).getCentre())); }));
+}

@@ -123,6 +123,8 @@ private:
     juce::String bubbleText;
     juce::GlyphArrangement labels;                          // the frequencies
     juce::Point<float> bubbleAt;
+    int bubblePill = -1;                                    // the band whose pill it stays with, or -1
+    bool bubbleOnLine = false;                              // stays above the gain line
 
     // the + : one at a time, in the widest gap or where the pointer is
     struct { int left = -2, right = -2; juce::Range<float> x; } plusGap;
@@ -163,6 +165,9 @@ private:
     void dragEdge (const juce::MouseEvent&);
     void dragListen (const juce::MouseEvent&);
     void showBubble (const juce::String&, juce::Point<float>);
+    void showBubbleAtPill (const juce::String&, int band);
+    void showBubbleOnLine (const juce::String&, float x);
+    bool placeBubble();
     int addAt (float hz);
 
     // --- frame
