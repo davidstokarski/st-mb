@@ -267,7 +267,11 @@ void BandStrip::paint (juce::Graphics& g)
         if (! reach.isEmpty())
         {
             juce::PathStrokeType (0.9f * unit, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createDashedStroke (dots, reach, dashes, 2);
-            g.setColour (bandColour (selected).withAlpha (0.5f));
+            const auto dotted = bandColour (selected).withAlpha (0.5f), gone = dotted.withAlpha (0.0f);
+            juce::ColourGradient ends (gone, v.getX(), 0.0f, gone, v.getRight(), 0.0f, false);   // an open band reaches the ends
+            ends.addColour (0.06, dotted);
+            ends.addColour (0.94, dotted);
+            g.setGradientFill (ends);
             g.fillPath (dots);
         }
     }

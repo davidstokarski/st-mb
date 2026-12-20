@@ -13,8 +13,10 @@ There is no release yet: build it from source (below).
 
 ## Bands
 
-A new instance is empty. Click the **+** on the line to add a band there, then drag its edges, its middle or its gain.
-Two bands whose edges meet are joined: dragging that edge moves both. Every band has:
+A new instance is empty. Click the **+** on the line (or double-click empty space) to add a band. Drag its handle up or
+down for the gain and sideways to move the band, and drag an edge to make it wider or narrower. An edge that comes close
+to a neighbour snaps to it: the two bands are then joined and dragging that edge moves both; the button on it pulls them
+apart. Right-click a band for everything else, such as splitting it. Every band has:
 
 | Control | What it does |
 |---|---|
