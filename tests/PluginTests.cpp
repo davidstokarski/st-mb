@@ -8,6 +8,7 @@
 #include <thread>
 
 #if JUCE_MAC
+#include <pthread.h>
 /** The system allocator calls this for every allocation and release, if it is set. */
 extern "C" void (*malloc_logger) (uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t);
 #endif
@@ -665,13 +666,22 @@ static test::Suite presetSuite ("processor: presets", []
         juce::String shown;
         for (int n = 0; n < bands; ++n) shown << " " << num (strongest[(size_t) n], 1);
         std::cout << "    " << name.paddedRight (' ', 26) << " level " << num (r.rmsDb() - in.rmsDb(), 1).paddedLeft (' ', 5) << " dB, most change per band:" << shown << "\n";
+        float most = 0.0f;
+        bool hearsItself = bands > 0;   // turns down what is too loud in the sound it gets
+        for (int n = 0; n < bands; ++n)
+        {
+            const auto s = p->getBandSettings (n);
+            most = juce::jmin (most, strongest[(size_t) n]);
+            hearsItself = hearsItself && s.mode == (int) Mode::compress && s.source == (int) Source::band;
+        }
+        if (! placeholder && hearsItself) check (most < -0.5f, name + ": does something at a normal level (" + num (most, 1) + " dB)");
         if (! placeholder)
             for (int n = 0; n < bands; ++n)
                 check (std::abs (strongest[(size_t) n]) <= p->getBandSettings (n).rangeDb + 0.1f, name + ": band " + juce::String (n + 1) + " stays within its range");
     }
     check (factory >= 20, juce::String (factory) + " factory presets");
     check (list.front().name == "Init" && categories.size() >= 8, "Init first, then the categories: " + categories.joinIntoString (", "));
-    if (placeholder) test::skipped ("the ranges of the presets hold while they work");
+    if (placeholder) test::skipped ("the presets work at a normal level and stay within their ranges");
 });
 
 static test::Suite presetFiles ("processor: user presets", []
@@ -943,9 +953,14 @@ static test::Suite prepares ("processor: prepared again and again", []
 #if JUCE_MAC
 namespace
 {
-    thread_local bool watched = false;
+    // (no thread_local here: its first use on a thread allocates, which would call this again and again)
+    std::atomic<bool> watched { false };
     std::atomic<int> allocations { 0 };
-    void countAllocation (uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t) { if (watched) ++allocations; }
+    pthread_t watchedThread {};
+    void countAllocation (uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t)
+    {
+        if (watched.load() && pthread_equal (pthread_self(), watchedThread) != 0) ++allocations;
+    }
 }
 #endif
 
@@ -961,6 +976,7 @@ static test::Suite realTime ("processor: no memory on the audio thread", []
     Audio b (2, 512);
     juce::Random rng (6);
     juce::MidiBuffer midi;
+    watchedThread = pthread_self();
     malloc_logger = countAllocation;
     watched = true;
     { juce::HeapBlock<char> probe ((size_t) rng.nextInt ({ 100, 200 })); asm volatile ("" : : "r" (probe.get()) : "memory"); }
