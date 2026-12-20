@@ -14,12 +14,20 @@
 namespace test
 {
 void check (bool ok, const juce::String& what);       // prints failures, counts both
+/** For checks the placeholder engine (audio passes through) cannot pass: if (test::engineIsPlaceholder()) test::skipped ("..."); */
+bool engineIsPlaceholder();
+/** True when presets and settings written by the tests cannot end up among the user's own (always on macOS). */
+bool homeIsScratch();
+void skipped (const juce::String& what);              // printed loudly and counted in the summary
 struct Suite { Suite (const char* name, std::function<void()> run); };
 struct Shot
 {
     /** setup: before the window opens. afterOpen: a moment later, with the window. scale: of the window. */
     Shot (const char* name, std::function<void (StMbProcessor&)> setup, std::function<void (StMbEditor&)> afterOpen = {}, float scale = 1.0f, int ticks = 60);
 };
+/** A picture of something else than the window (already sized by `make`), over the same running music. */
+using MakeView = std::function<std::unique_ptr<juce::Component> (StMbProcessor&)>;
+struct ViewShot { ViewShot (const char* name, std::function<void (StMbProcessor&)> setup, MakeView make, int ticks = 60); };
 
 void set (StMbProcessor&, const juce::String& id, float plainValue);
 void setBand (StMbProcessor&, int band, const juce::String& suffix, float plainValue);
