@@ -26,6 +26,12 @@ void addRadial (juce::Path&, juce::Point<float> centre, float angle, float r0, f
 /** Writes one line centred on x, standing on `baseline`. */
 void textOn (juce::Graphics&, const juce::String&, const juce::Font&, float centreX, float baseline);
 
+/** The same from x to the right. */
+void textAt (juce::Graphics&, const juce::String&, const juce::Font&, float x, float baseline);
+
+/** A softly lifted tab on the glass. `lit` (0..1) turns it on in `tint`, `hover` (0..1) lightens it. */
+void paintTab (juce::Graphics&, juce::Rectangle<float>, juce::Colour tint, float lit, float hover);
+
 /** The darkest round surface (around the centre dial) and its unlit ticks. */
 juce::Colour dialWell();
 juce::Colour dialTick();

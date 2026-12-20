@@ -3,33 +3,177 @@
 
 using namespace stmb;
 
+namespace
+{
+    const juce::Identifier selectedId ("selectedBand"), analyzerId ("analyzerMode");
+}
+
 StMbEditor::StMbEditor (StMbProcessor& p)
-    : EditorBase (p, designWidth, designHeight), proc (p), display (p)
+    : EditorBase (p, designWidth, designHeight), proc (p), display (p),
+      glass (display, [this] (juce::Graphics& g, juce::Rectangle<int>)
+             {
+                 g.setOrigin (0, -displayY);   // the pane paints in the display's coordinates
+                 paintBackground (g, { 0, 0, designWidth, designHeight });
+             }),
+      panel (p), footer (p)
 {
     header.setProductName ("MB");
     header.setLogoColour (st::Theme::get().silkMark);
-    getContent().addAndMakeVisible (display);
+    header.setMultiViewCallback ([this] { toggleMultiView(); });
+
+    auto& content = getContent();
+    for (juce::Component* c : { (juce::Component*) &display, (juce::Component*) &glass, (juce::Component*) &panel, (juce::Component*) &footer })
+        content.addAndMakeVisible (c);
+    glass.setBehindPainter ([this] (juce::Graphics& g) { display.paintScene (g); });   // without texts, pills and grips
+    glass.setRadius (BandPanel::glassRadius);
+    glass.setBufferedToImage (true);          // blurred again only when refreshGlass says so
+    footer.setBufferedToImage (true);
     header.setBufferedToImage (true);
     header.toFront (false);
 
     display.onSelectionChanged = [this] (int b) { selectBand (b); };
-    selectBand ((int) proc.uiState.getProperty ("selectedBand", -1));
+    display.onTypeGain = [this] (int b)
+    {
+        selectBand (b);
+        panel.typeGain();
+    };
+    panel.onClose = [this] { selectBand (-1); };
+    footer.onAnalyzerMode = [this] (int m) { setAnalyzerMode (m); };
+
+    setAnalyzerMode ((int) proc.uiState.getProperty (analyzerId, (int) BandDisplay::AnalyzerMode::prePost));
+    for (int b = 0; b < kMaxBands; ++b) used[(size_t) b] = proc.isBandUsed (b);
+    selectBand ((int) proc.uiState.getProperty (selectedId, -1));
+    panel.finishMotion();                     // a window that opens shows its state at once
+
     clock = std::make_unique<st::FrameClock> (display, [this] (double dt) { onFrame (dt); });
     relayout();
 }
 
-StMbEditor::~StMbEditor() { clock.reset(); }
-
-void StMbEditor::selectBand (int band)
+StMbEditor::~StMbEditor()
 {
-    if (band >= 0 && ! proc.isBandUsed (band)) band = -1;
-    proc.uiState.setProperty ("selectedBand", band, nullptr);
-    if (display.getSelectedBand() != band) display.setSelectedBand (band);
+    clock.reset();
+    multiView.reset();
 }
 
-void StMbEditor::onFrame (double dt) { display.tick (dt); }
+//==============================================================================
+void StMbEditor::selectBand (int band)
+{
+    if (! juce::isPositiveAndBelow (band, kMaxBands) || ! proc.isBandUsed (band)) band = -1;
+    proc.uiState.setProperty (selectedId, band, nullptr);
+    if (display.getSelectedBand() != band) display.setSelectedBand (band);
+    if (band != (panel.isOpen() ? panel.getBand() : -1)) panel.setBand (band);
+}
 
-void StMbEditor::layout (juce::Rectangle<int>) { display.setBounds (0, displayY, designWidth, displayH); }
+void StMbEditor::setAnalyzerMode (int mode)
+{
+    mode = juce::jlimit (0, (int) BandDisplay::AnalyzerMode::prePost, mode);
+    proc.uiState.setProperty (analyzerId, mode, nullptr);
+    display.setAnalyzerMode ((BandDisplay::AnalyzerMode) mode);
+    footer.setAnalyzerMode (mode);
+    glass.repaint();
+}
+
+void StMbEditor::followState()
+{
+    // Bands come and go by gestures, presets, A/B, undo and the host. The panel never stays on a band that is gone, and
+    // a band that appears on its own is the one being worked on.
+    int added = -1, numAdded = 0, numRemoved = 0;
+    for (int b = 0; b < kMaxBands; ++b)
+    {
+        const bool now = proc.isBandUsed (b);
+        auto& before = used[(size_t) b];
+        if (now && ! before) { added = b; ++numAdded; }
+        if (! now && before) ++numRemoved;
+        before = now;
+    }
+    if (numAdded == 1 && numRemoved == 0) selectBand (added);
+
+    // a restored session (or a module in the multiview) writes the selection into uiState
+    const int wanted = proc.uiState.getProperty (selectedId, -1);
+    if (wanted != display.getSelectedBand() || (wanted >= 0 && ! proc.isBandUsed (wanted))) selectBand (wanted);
+    if (const int mode = proc.uiState.getProperty (analyzerId, footer.getAnalyzerMode()); mode != footer.getAnalyzerMode()) setAnalyzerMode (mode);
+}
+
+void StMbEditor::onFrame (double dt)
+{
+    followState();
+    display.tick (dt);
+    panel.tick (dt);
+    placePanel();
+    refreshGlass (dt);
+}
+
+void StMbEditor::placePanel()
+{
+    const float shown = panel.getOpenness();
+    glass.setVisible (shown > 0.0f);
+    if (! juce::exactlyEqual (glass.getAlpha(), shown)) glass.setAlpha (shown);
+    if (const int slide = panel.getSlide(); slide != placedSlide)
+    {
+        placedSlide = slide;
+        panel.setBounds (BandPanel::getWindowBounds().translated (0, slide));
+        glass.setGlassBounds (BandPanel::getGlassBounds().translated (0, slide));
+    }
+}
+
+void StMbEditor::refreshGlass (double dt)
+{
+    // The blur follows the moving display 20 times a second while there is sound, a drag or a glide. At rest it only
+    // looks twice a second whether something has changed below.
+    if (! glass.isVisible()) return;
+    glassAge += dt;
+    const auto audio = proc.postAnalyzer.getHistoryPosition();
+    const bool busy = audio != glassAudio || panel.isMoving() || juce::Desktop::getInstance().getMainMouseSource().isDragging();
+    if (glassAge < (busy ? 0.05 : 0.5)) return;
+    glassAge = 0.0;
+    glassAudio = audio;
+    glass.repaint();
+}
+
+//==============================================================================
+bool StMbEditor::keyPressed (const juce::KeyPress& key)
+{
+    if (forwardingKey) return false;       // the display passed it on again
+    if (EditorBase::keyPressed (key)) return true;
+    {
+        const juce::ScopedValueSetter<bool> once (forwardingKey, true);
+        if (display.keyPressed (key)) return true;
+    }
+    if (key == juce::KeyPress::escapeKey && panel.isOpen())
+    {
+        selectBand (-1);
+        return true;
+    }
+    return false;
+}
+
+void StMbEditor::toggleMultiView()
+{
+    if (multiView != nullptr) { multiView.reset(); return; }
+    st::MultiView::Options o;
+    o.leftmostKind = "ST MB";
+    multiView = std::make_unique<st::MultiView> (proc, o);
+    multiView->onClose = [this]
+    {
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<StMbEditor> (this)]
+        {
+            if (safe != nullptr && safe->multiView != nullptr) safe->toggleMultiView();
+        });
+    };
+    getContent().addAndMakeVisible (*multiView);
+    multiView->setBounds (getContent().getLocalBounds());
+    multiView->toFront (true);
+}
+
+void StMbEditor::layout (juce::Rectangle<int>)
+{
+    const auto all = getContent().getLocalBounds();
+    display.setBounds (0, displayY, designWidth, displayH);
+    footer.setBounds (all.withTop (designHeight - footerHeight));
+    placedSlide = -1;
+    placePanel();
+    if (multiView != nullptr) multiView->setBounds (all);
+}
 
 void StMbEditor::paintBackground (juce::Graphics& g, juce::Rectangle<int> area)
 {
