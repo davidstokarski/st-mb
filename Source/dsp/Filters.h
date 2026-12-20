@@ -176,7 +176,7 @@ struct Ranges
 {
     static constexpr int kMax = kMaxBands + 1;
     int count = 0;
-    std::array<float, kMax> low {}, high {};
+    std::array<double, kMax> low {}, high {};
 
     /** The soloed ranges (or everything) without the muted ones. `everything`: nothing is taken away. */
     static Ranges audible (const EngineSettings&, bool& everything) noexcept;
@@ -203,13 +203,13 @@ public:
     {
         if (r.count != ranges.count || slopeOrderToUse != order) return false;
         for (int i = 0; i < r.count; ++i)
-            if ((r.low[(size_t) i] <= 0.0f) != (ranges.low[(size_t) i] <= 0.0f) || (r.high[(size_t) i] > 1.0e8f) != (ranges.high[(size_t) i] > 1.0e8f)) return false;
+            if ((r.low[(size_t) i] <= 0.0) != (ranges.low[(size_t) i] <= 0.0) || (r.high[(size_t) i] > 1.0e8) != (ranges.high[(size_t) i] > 1.0e8)) return false;
         return true;
     }
     void setTarget (const Ranges& r) noexcept { wanted = r; }
 
     /** Adds the audible part of x, times a gain that runs from g0 to g1, to y. */
-    void process (const Vec2* x, Vec2* y, int n, float g0, float g1, float glideAmount) noexcept
+    void process (const Vec2* x, Vec2* y, int n, float g0, float g1, double glideAmount) noexcept
     {
         bool moved = false;
         for (int i = 0; i < ranges.count; ++i)
@@ -223,7 +223,7 @@ public:
         {
             auto* lowCut = &state[(size_t) (r * 8)];
             auto* highCut = lowCut + 4;
-            const bool hasLow = ranges.low[(size_t) r] > 0.0f, hasHigh = ranges.high[(size_t) r] < 1.0e8f;
+            const bool hasLow = ranges.low[(size_t) r] > 0.0, hasHigh = ranges.high[(size_t) r] < 1.0e8;
             const auto* cl = &coeffs[(size_t) (r * 8)];
             const auto* ch = cl + 4;
             double g = g0;
@@ -238,10 +238,12 @@ public:
         }
     }
 
-    static bool approach (float& v, float target, float amount) noexcept
+    /** Moves a frequency towards its target (in octaves); false once it is there. Double: the steps of one-sample blocks
+        are too small for a float. */
+    static bool approach (double& v, double target, double amount) noexcept
     {
         if (juce::exactlyEqual (v, target)) return false;
-        if (v <= 0.0f || std::abs (v - target) < 1.0e-5f * target) v = target;
+        if (v <= 0.0 || std::abs (v - target) < 1.0e-5 * target) v = target;
         else v *= std::pow (target / v, amount);
         return true;
     }

@@ -161,7 +161,7 @@ struct Engine::Impl
         int voice = 0;
         Ramp amount;                                  // used and not bypassed
         st::dsp::LinearSmoother gain;
-        float low = 200.0f, high = 1200.0f;           // gliding edges
+        double low = 200.0, high = 1200.0;            // gliding edges
         std::array<Ring, 2> change;
         Ring fixed, level;                            // amount * gain; detector level
         int quiet = 1 << 30;                          // samples since the band last did anything
@@ -552,9 +552,9 @@ struct Engine::Impl
                 from[1] = band.db[1][end - 1];
 
                 bool edges = false;
-                if (! juce::exactlyEqual (band.low, s.lowHz) || ! juce::exactlyEqual (band.high, s.highHz))
+                if (! juce::exactlyEqual (band.low, (double) s.lowHz) || ! juce::exactlyEqual (band.high, (double) s.highHz))
                 {
-                    const float a = 1.0f - std::exp (-(float) len / (float) (0.012 * rate));
+                    const double a = 1.0 - std::exp (-len / (0.012 * rate));
                     RangeFilter::approach (band.low, s.lowHz, a);
                     RangeFilter::approach (band.high, s.highHz, a);
                     edges = true;
@@ -633,7 +633,7 @@ struct Engine::Impl
         for (auto& a : auditions) if (a.on && a.pass) { keep0 += a.amount.before; keep1 += a.amount.now; }
         if (keep0 >= 1.0f && keep1 >= 1.0f) return;
 
-        const float glide = 1.0f - std::exp (-(float) n / (float) (0.012 * rate));
+        const double glide = 1.0 - std::exp (-n / (0.012 * rate));
         std::fill (heard, heard + m, Vec2::all (0.0));
         for (auto& a : auditions)
         {

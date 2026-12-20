@@ -49,21 +49,10 @@ float Curve::gainDb (float levelDb) const noexcept
     return (mode == Mode::compress || mode == Mode::expand) ? -change : change;
 }
 
-bool Curve::approach (const Curve& t, float amount) noexcept
+Curve Curve::between (const Curve& a, const Curve& b, float t) noexcept
 {
-    auto move = [amount] (float& v, float target, float close)
-    {
-        v += amount * (target - v);
-        if (std::abs (target - v) >= close) return true;
-        v = target;
-        return false;
-    };
-    mode = t.mode;
-    bool moving = move (threshold, t.threshold, 0.005f);
-    moving = move (range, t.range, 0.005f) || moving;
-    moving = move (knee, t.knee, 0.005f) || moving;
-    moving = move (slope, t.slope, 0.0002f) || moving;
-    return moving;
+    auto mix = [t] (float x, float y) { return x + t * (y - x); };
+    return { b.mode, mix (a.threshold, b.threshold), mix (a.range, b.range), mix (a.slope, b.slope), mix (a.knee, b.knee) };
 }
 
 float Engine::staticGainDb (float levelDb, const BandSettings& b) noexcept { return Curve::resolve (b).gainDb (levelDb); }
@@ -75,7 +64,7 @@ void Detector::reset() noexcept
     for (auto& b : blocks) b.fill (0.0f);
     for (int c = 0; c < 2; ++c) { running[c] = held[c] = 0.0f; gain[c] = slow[c] = heard[c] = 0.0; lastPeak[c] = -1.0f; }
     blockCount = blockIndex = 0;
-    softSamples = 0;
+    speedLimit = 1.0;
 }
 
 void Detector::setSettings (const BandSettings& b, int filterOrder, bool snap) noexcept
@@ -91,7 +80,7 @@ void Detector::setSettings (const BandSettings& b, int filterOrder, bool snap) n
     const bool lowOn = ! isOpenLow (lo), highOn = ! isOpenHigh (hi);
     const bool reshaped = newOrder != order || lowOn != hasLow || highOn != hasHigh;
 
-    if (snap || reshaped || ! juce::exactlyEqual (lo, lowTarget) || ! juce::exactlyEqual (hi, highTarget))
+    if (snap || reshaped || ! juce::exactlyEqual ((double) lo, lowTarget) || ! juce::exactlyEqual ((double) hi, highTarget))
     {
         if (lowOn && ! hasLow) state[0] = state[1] = SectionState {};
         if (highOn && ! hasHigh) state[2] = state[3] = SectionState {};
@@ -103,8 +92,8 @@ void Detector::setSettings (const BandSettings& b, int filterOrder, bool snap) n
     }
 
     const auto goal = Curve::resolve (b);
-    if (snap || ! (goal == curveTarget)) { curveTarget = goal; curveMoving = true; }
-    if (snap) curve = curveTarget;
+    if (snap) { curve = curveFrom = curveTarget = goal; curveAt = 1.0f; }
+    else if (! (goal == curveTarget)) { curveFrom = curve; curveTarget = goal; curveAt = 0.0f; }
 
     if (snap || ! juce::exactlyEqual (b.attackMs, before.attackMs) || ! juce::exactlyEqual (b.releaseMs, before.releaseMs))
     {
@@ -113,11 +102,10 @@ void Detector::setSettings (const BandSettings& b, int filterOrder, bool snap) n
         fastRelease = coefficient (juce::jmax (10.0f, b.releaseMs * 0.35f), fs);
         slowAttack = coefficient (juce::jlimit (150.0f, 1500.0f, b.releaseMs * 10.0f), fs);
         slowRelease = coefficient (b.releaseMs * 3.0f, fs);
-        softAttack = coefficient (4.0, fs);
     }
     if (! snap && (b.mode != before.mode || b.autoRelease != before.autoRelease || b.channels != before.channels || b.source != before.source || reshaped))
     {
-        softSamples = (int) (0.03 * fs);
+        speedLimit = coefficient (40.0, fs);
         for (int c = 0; c < 2; ++c) slow[c] = gain[c] = heard[c];   // both stages go on from what is heard now
     }
 }
@@ -132,7 +120,7 @@ void Detector::designFilters() noexcept
         if (hasHigh) coeffs[(size_t) (2 + i)] = RangeFilter::cut (false, high, fs, damping[i]);
     }
     // A narrow range loses level between its own skirts: take it back, so a tone in the middle reads its true level.
-    const double r = std::pow (std::sqrt ((double) low / high), 2.0 * order);
+    const double r = std::pow (std::sqrt (low / high), 2.0 * order);
     level = (float) ((hasLow && hasHigh) ? 1.0 + r : 1.0);
 }
 
@@ -140,7 +128,7 @@ void Detector::process (const Vec2* input, int n, float* gain0, float* gain1, fl
 {
     if (! juce::exactlyEqual (low, lowTarget) || ! juce::exactlyEqual (high, highTarget))
     {
-        const float a = 1.0f - std::exp (-(float) n / (float) (0.012 * fs));
+        const double a = 1.0 - std::exp (-n / (0.012 * fs));
         RangeFilter::approach (low, lowTarget, a);
         RangeFilter::approach (high, highTarget, a);
         designFilters();
@@ -197,17 +185,23 @@ void Detector::process (const Vec2* input, int n, float* gain0, float* gain1, fl
     const bool two = stereo && link < 1.0f, dual = settings.autoRelease;
     float* out[2] = { gain0, gain1 };
 
-    for (int start = 0; start < n; start += 16)
+    for (int start = 0, end = 0; start < n; start = end)
     {
-        const int end = juce::jmin (n, start + 16);
-        if (curveMoving)
+        end = juce::jmin (n, start + 16);
+        if (curveAt < 1.0f)
         {
-            curveMoving = curve.approach (curveTarget, 1.0f - std::exp (-(float) (end - start) / (float) (0.008 * fs)));
+            end = juce::jmin (n, start + (fs < 50000.0 ? 2 : fs < 100000.0 ? 4 : 8));      // short steps: a quick attack would follow longer ones as stairs
+            curveAt += (float) ((end - start) / (0.025 * fs));
+            curve = curveAt >= 1.0f ? curveTarget : Curve::between (curveFrom, curveTarget, curveAt);
             lastPeak[0] = lastPeak[1] = -1.0f;
         }
-        double att = attack;
-        if (softSamples > 0) { att = juce::jmin (att, softAttack); softSamples -= end - start; }
-        const double rel = dual ? fastRelease : release;
+        double att = attack, rel = dual ? fastRelease : release;
+        if (speedLimit < 1.0)
+        {
+            att = juce::jmin (att, speedLimit);
+            rel = juce::jmin (rel, speedLimit);
+            speedLimit *= std::exp2 ((end - start) / (0.005 * fs));
+        }
 
         for (int i = start; i < end; ++i)
         {

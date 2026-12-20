@@ -17,8 +17,8 @@ struct Curve
         using juce::exactlyEqual;
         return mode == o.mode && exactlyEqual (threshold, o.threshold) && exactlyEqual (range, o.range) && exactlyEqual (slope, o.slope) && exactlyEqual (knee, o.knee);
     }
-    /** Moves the numbers towards another curve's (the mode jumps). Returns false once there. */
-    bool approach (const Curve& target, float amount) noexcept;
+    /** Between two curves (t = 0..1); the mode is b's. */
+    static Curve between (const Curve& a, const Curve& b, float t) noexcept;
 };
 
 /** One band's ears and hands: filters the source to the listening range, follows its level and turns it into a gain change.
@@ -48,12 +48,13 @@ public:
 private:
     double fs = 48000.0;
     BandSettings settings;
-    Curve curve, curveTarget;
-    bool curveMoving = false;
+    Curve curve, curveFrom, curveTarget;
+    float curveAt = 1.0f;                           // a new curve is reached in a straight line within 25 ms
     int order = 4;
 
     // listening range
-    float low = 200.0f, high = 1200.0f, lowTarget = 200.0f, highTarget = 1200.0f, level = 1.0f;
+    double low = 200.0, high = 1200.0, lowTarget = 200.0, highTarget = 1200.0;
+    float level = 1.0f;
     bool hasLow = true, hasHigh = true;
     std::array<SectionState, 4> state;
     std::array<SectionCoeffs, 4> coeffs;
@@ -66,9 +67,9 @@ private:
     int blockIndex = 0, blockCount = 0, blockLength = 64;
 
     // movement
-    double attack = 1.0, release = 1.0, fastRelease = 1.0, slowAttack = 1.0, slowRelease = 1.0, softAttack = 1.0;
+    double attack = 1.0, release = 1.0, fastRelease = 1.0, slowAttack = 1.0, slowRelease = 1.0;
     double gain[2] {}, slow[2] {}, heard[2] {};
-    int softSamples = 0;                        // after a switch: attacks are not quicker than 4 ms, so switching can't click
+    double speedLimit = 1.0;                    // after a switch: the change starts moving gently and may go faster and faster, so switching can't click
     float lastPeak[2] { -1.0f, -1.0f }, lastDb[2] {}, lastTarget[2] {};
 };
 

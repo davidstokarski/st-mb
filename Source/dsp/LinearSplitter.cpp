@@ -34,8 +34,13 @@ void LinearSplitter::prepare (int firLength, int partition, double sampleRate, c
     fftDesign = std::make_unique<juce::dsp::FFT> (juce::roundToInt (std::log2 (2 * L)));
     for (auto& v : input) v.assign ((size_t) fftSize, 0.0f);
     for (auto& v : history) v.assign ((size_t) (parts * bins), Cpx {});
-    outNow.assign ((size_t) (kMaxRegions * 2 * P), 0.0f);
-    outOld.assign ((size_t) (kMaxRegions * 2 * P), 0.0f);
+    for (auto& b : blocks)
+    {
+        b.now.assign ((size_t) (kMaxRegions * 2 * P), 0.0f);
+        b.old.assign ((size_t) (kMaxRegions * 2 * P), 0.0f);
+        b.regionsNow = b.regionsOld = 0;
+        b.fading = false;
+    }
     work.assign ((size_t) (2 * fftSize), 0.0f);
     partWork.assign ((size_t) (2 * fftSize), 0.0f);
     designWork.assign ((size_t) (4 * L), 0.0f);
@@ -43,22 +48,22 @@ void LinearSplitter::prepare (int firLength, int partition, double sampleRate, c
     for (auto& s : slots) { s.numRegions = 0; s.spectra.clear(); s.spectra.shrink_to_fit(); }
     for (auto& s : steps) { s = Step {}; s.fir.assign ((size_t) L, 0.0f); }
 
-    // Flat in the middle, a cosine taper over the outer half: an edge at 30 Hz keeps its shape within 0.1 dB at 24 dB/oct.
+    // Flat in the middle, a cosine taper over the outer half (an edge at 30 Hz keeps its shape within about 0.2 dB at
+    // 24 dB/oct); zero in the first and the last partition.
     window.resize ((size_t) L);
     for (int i = 0; i < L; ++i)
     {
-        const double x = std::abs ((double) (i - L / 2)) / (L / 2);
-        window[(size_t) i] = (float) (x < 0.5 ? 1.0 : 0.5 + 0.5 * std::cos (juce::MathConstants<double>::twoPi * (x - 0.5)));
+        const double x = std::abs ((double) (i - L / 2)) / (L / 2 - P);
+        window[(size_t) i] = (float) (x < 0.5 ? 1.0 : x >= 1.0 ? 0.0 : 0.5 + 0.5 * std::cos (juce::MathConstants<double>::twoPi * (x - 0.5)));
     }
 
     shared.store (2);
     writerSlot = 3; activeSlot = 0; previousSlot = 1;
     sent = false;
-    reset();
     setSpec (spec);
     design (spec);
-    transform();          // picks the FIRs up at once
-    transform();          // and finishes the fade into them
+    startBlock();
+    for (int i = 0; i < 3; ++i) { runJobs (jobs); transform(); }       // picks the FIRs up and finishes the fade into them
     reset();
     startThread (juce::Thread::Priority::normal);
 }
@@ -67,9 +72,13 @@ void LinearSplitter::reset() noexcept
 {
     for (auto& v : input) std::fill (v.begin(), v.end(), 0.0f);
     for (auto& v : history) std::fill (v.begin(), v.end(), Cpx {});
-    std::fill (outNow.begin(), outNow.end(), 0.0f);
-    std::fill (outOld.begin(), outOld.end(), 0.0f);
+    for (auto& b : blocks)
+    {
+        std::fill (b.now.begin(), b.now.end(), 0.0f);
+        std::fill (b.old.begin(), b.old.end(), 0.0f);
+    }
     fill = 0;
+    jobsDone = 0;
 }
 
 //==============================================================================
@@ -188,12 +197,12 @@ void LinearSplitter::design (const Spec& spec)
     {
         const auto [lo, hi] = regions[(size_t) r];
         std::fill (fir.begin(), fir.end(), 0.0f);
-        if (lo <= 0.0f) fir[(size_t) (L / 2)] = 1.0f;
+        if (lo <= 0.0f) fir[(size_t) (L / 2)] = 1.0f;          // open below: everything, minus what is above the high edge
         else { const auto& s = stepFor (lo, spec.slope); std::copy (s.begin(), s.end(), fir.begin()); }
         if (hi < openAbove) { const auto& s = stepFor (hi, spec.slope); for (int i = 0; i < L; ++i) fir[(size_t) i] -= s[(size_t) i]; }
 
         int first = parts, last = -1;
-        for (int p = 0; p < parts; ++p)
+        for (int p = 1; p < parts; ++p)
         {
             const float* h = fir.data() + p * P;
             float peak = 0.0f;
@@ -223,16 +232,25 @@ int LinearSplitter::push (const float* left, const float* right, int n, View& no
     std::copy (left, left + k, input[0].data() + P + fill);
     std::copy (right, right + k, input[1].data() + P + fill);
     const float step = 1.0f / (float) P;
-    now.numRegions = regionsNow;  now.masks = masksNow.data();  now.data = outNow.data();  now.size = P;  now.offset = fill;
-    old.numRegions = fading ? regionsOld : 0;  old.masks = masksOld.data();  old.data = outOld.data();  old.size = P;  old.offset = fill;
-    now.from = fading ? (float) fill * step : 1.0f;        now.step = fading ? step : 0.0f;
-    old.from = 1.0f - (float) fill * step;                 old.step = -step;
+    const auto& b = blocks[(size_t) shown];
+    now.numRegions = b.regionsNow;                  now.masks = b.masksNow.data();  now.data = b.now.data();  now.size = P;  now.offset = fill;
+    old.numRegions = b.fading ? b.regionsOld : 0;   old.masks = b.masksOld.data();  old.data = b.old.data();  old.size = P;  old.offset = fill;
+    now.from = b.fading ? (float) fill * step : 1.0f;        now.step = b.fading ? step : 0.0f;
+    old.from = 1.0f - (float) fill * step;                   old.step = -step;
     fill += k;
     return k;
 }
 
+void LinearSplitter::finish() noexcept
+{
+    runJobs ((int) (((juce::int64) jobs * fill + P - 1) / P));
+    if (fill == P) { transform(); fill = 0; }
+}
+
+/** A partition is full: its spectra join the history, the block in the making is shown and the next one begins. */
 void LinearSplitter::transform() noexcept
 {
+    shown = 1 - shown;
     head = (head + 1) % parts;
     for (size_t c = 0; c < 2; ++c)
     {
@@ -243,50 +261,63 @@ void LinearSplitter::transform() noexcept
         for (int b = 0; b < bins; ++b) d[b] = { work[(size_t) (2 * b)], work[(size_t) (2 * b + 1)] };
         std::copy (input[c].begin() + P, input[c].end(), input[c].begin());
     }
+    startBlock();
+}
 
-    fading = false;
+void LinearSplitter::startBlock() noexcept
+{
+    auto& b = blocks[(size_t) (1 - shown)];
+    b.fading = false;
     if ((shared.load (std::memory_order_acquire) & kFresh) != 0)
     {
         const int fresh = shared.exchange (previousSlot, std::memory_order_acq_rel) & 3;
         previousSlot = activeSlot;
         activeSlot = fresh;
-        fading = true;
-        convolve (slots[(size_t) previousSlot], outOld);
-        regionsOld = slots[(size_t) previousSlot].numRegions;
-        masksOld = slots[(size_t) previousSlot].masks;
+        b.fading = true;
+        b.regionsOld = slots[(size_t) previousSlot].numRegions;
+        b.masksOld = slots[(size_t) previousSlot].masks;
     }
-    convolve (slots[(size_t) activeSlot], outNow);
-    regionsNow = slots[(size_t) activeSlot].numRegions;
-    masksNow = slots[(size_t) activeSlot].masks;
+    b.regionsNow = slots[(size_t) activeSlot].numRegions;
+    b.masksNow = slots[(size_t) activeSlot].masks;
+    jobs = 2 * (b.regionsNow + (b.fading ? b.regionsOld : 0));
+    jobsDone = 0;
 }
 
-void LinearSplitter::convolve (const Slot& slot, std::vector<float>& out) noexcept
+void LinearSplitter::runJobs (int upTo) noexcept
 {
-    for (int r = 0; r < slot.numRegions; ++r)
-        for (int c = 0; c < 2; ++c)
+    auto& b = blocks[(size_t) (1 - shown)];
+    for (; jobsDone < upTo; ++jobsDone)
+    {
+        const bool isOld = jobsDone >= 2 * b.regionsNow;
+        const int j = isOld ? jobsDone - 2 * b.regionsNow : jobsDone;
+        convolve (slots[(size_t) (isOld ? previousSlot : activeSlot)], j / 2, j % 2, (isOld ? b.old : b.now).data() + j * P);
+    }
+}
+
+void LinearSplitter::convolve (const Slot& slot, int r, int c, float* out) noexcept
+{
+    // `head` is the partition before the one this output belongs to, hence p - 1
+    std::fill (sum.begin(), sum.end(), Cpx {});
+    auto* __restrict y = reinterpret_cast<float*> (sum.data());
+    for (int p = slot.firstPart[(size_t) r]; p <= slot.lastPart[(size_t) r]; ++p)
+    {
+        const auto* h = reinterpret_cast<const float*> (slot.spectra.data() + (size_t) ((r * parts + p) * bins));
+        const auto* x = reinterpret_cast<const float*> (history[(size_t) c].data() + (size_t) (((head - (p - 1) + parts) % parts) * bins));
+        for (int b = 0; b < bins; ++b)
         {
-            std::fill (sum.begin(), sum.end(), Cpx {});
-            auto* __restrict y = reinterpret_cast<float*> (sum.data());
-            for (int p = slot.firstPart[(size_t) r]; p <= slot.lastPart[(size_t) r]; ++p)
-            {
-                const auto* h = reinterpret_cast<const float*> (slot.spectra.data() + (size_t) ((r * parts + p) * bins));
-                const auto* x = reinterpret_cast<const float*> (history[(size_t) c].data() + (size_t) (((head - p + parts) % parts) * bins));
-                for (int b = 0; b < bins; ++b)
-                {
-                    const float xr = x[2 * b], xi = x[2 * b + 1], hr = h[2 * b], hi = h[2 * b + 1];
-                    y[2 * b]     += xr * hr - xi * hi;
-                    y[2 * b + 1] += xr * hi + xi * hr;
-                }
-            }
-            for (int b = 0; b < bins; ++b) { work[(size_t) (2 * b)] = y[2 * b]; work[(size_t) (2 * b + 1)] = y[2 * b + 1]; }
-            for (int b = 1; b < P; ++b)
-            {
-                work[(size_t) (2 * (fftSize - b))] = y[2 * b];
-                work[(size_t) (2 * (fftSize - b) + 1)] = -y[2 * b + 1];
-            }
-            fftAudio->performRealOnlyInverseTransform (work.data());
-            std::copy (work.begin() + P, work.begin() + fftSize, out.begin() + (r * 2 + c) * P);
+            const float xr = x[2 * b], xi = x[2 * b + 1], hr = h[2 * b], hi = h[2 * b + 1];
+            y[2 * b]     += xr * hr - xi * hi;
+            y[2 * b + 1] += xr * hi + xi * hr;
         }
+    }
+    std::copy (y, y + 2 * bins, work.begin());
+    for (int b = 1; b < P; ++b)
+    {
+        work[(size_t) (2 * (fftSize - b))] = y[2 * b];
+        work[(size_t) (2 * (fftSize - b) + 1)] = -y[2 * b + 1];
+    }
+    fftAudio->performRealOnlyInverseTransform (work.data());
+    std::copy (work.begin() + P, work.begin() + fftSize, out);
 }
 
 } // namespace stmb

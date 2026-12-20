@@ -12,7 +12,9 @@ namespace stmb
     step(its high edge). So the regions always add up to the original exactly, joined bands are flat through their edge,
     and bands that overlap simply share a region (their gains multiply there) instead of cancelling each other.
 
-    FFT convolution in equal partitions: the two input spectra are shared by every region. The FIRs are designed on a
+    FFT convolution in equal partitions: the two input spectra are shared by every region. The FIRs start one partition
+    late (they are zero there anyway, being windowed), so an output partition depends only on input that is complete one
+    partition earlier: the work is spread evenly over the time in between instead of coming in one burst. The FIRs are designed on a
     worker thread, handed over through a lock-free triple buffer (the audio thread only swaps an index) and cross-faded
     over one partition. Latency: half the FIR + one partition. */
 class LinearSplitter : private juce::Thread
@@ -61,7 +63,7 @@ public:
     /** Takes up to n samples in and shows the region signals for them (delayed by the latency): `now`, and `old` while a
         cross-fade runs (numRegions 0 otherwise). Returns how many samples were taken. Call finish() after using the views. */
     int push (const float* left, const float* right, int n, View& now, View& old) noexcept;
-    void finish() noexcept { if (fill == P) { transform(); fill = 0; } }
+    void finish() noexcept;
 
 private:
     using Cpx = std::complex<float>;
@@ -83,13 +85,23 @@ private:
     std::unique_ptr<juce::dsp::FFT> fftAudio;
     std::array<std::vector<float>, 2> input;                                    // the last 2 P samples
     std::array<std::vector<Cpx>, 2> history;                                    // spectra of the last `parts` partitions
-    std::vector<float> outNow, outOld, work;
+    struct Block                                                                // the region signals of one partition
+    {
+        std::vector<float> now, old;
+        std::array<int, kMaxRegions> masksNow {}, masksOld {};
+        int regionsNow = 0, regionsOld = 0;                                     // regionsOld > 0: cross-fades from old to now
+        bool fading = false;
+    };
+    std::array<Block, 2> blocks;
+    int shown = 0;                                                              // the block that is heard; the other one is in the making
+    int jobs = 0, jobsDone = 0;                                                 // one job: one channel of one region
+    std::vector<float> work;
     std::vector<Cpx> sum;
-    std::array<int, kMaxRegions> masksNow {}, masksOld {};
-    int regionsNow = 0, regionsOld = 0, head = 0, fill = 0;
-    bool fading = false;
+    int head = 0, fill = 0;
     void transform() noexcept;
-    void convolve (const Slot&, std::vector<float>& out) noexcept;
+    void startBlock() noexcept;
+    void runJobs (int upTo) noexcept;
+    void convolve (const Slot&, int region, int channel, float* out) noexcept;
 
     // ---- audio -> worker: the wanted spec behind a sequence counter
     Spec lastSent;
