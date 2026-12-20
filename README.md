@@ -44,7 +44,7 @@ apart. Right-click a band for everything else, such as splitting it. Every band 
 
 ## Presets
 
-25 factory presets in Basics, Mix Bus, Vocals, Drums, Bass, Guitars, Repair and Creative. They are written for tracks and
+26 factory presets in Basics, Mix Bus, Vocals, Drums, Bass, Guitars, Repair and Creative. They are written for tracks and
 mixes around -18 dBFS RMS, with small ranges, so a louder or quieter recording doesn't push a band too far. If a band
 does nothing or too much, move its threshold first.
 
