@@ -1302,14 +1302,16 @@ void BandDisplay::dragPill (const juce::MouseEvent&)
     // other way takes that up too. What it took to get there is not jumped over.
     if (! gainMoves && std::abs (raw.y) > (placeMoves ? 14.0f : 3.0f) && (placeMoves || std::abs (raw.y) >= std::abs (raw.x)))
     {
+        const float slack = placeMoves ? 14.0f : 3.0f;
         gainMoves = true;
-        origin.y = travelled.y;
+        origin.y = juce::jlimit (-slack, slack, travelled.y);
         touch ("Band gain", b, { "gain" });
     }
     if (! placeMoves && std::abs (raw.x) > (gainMoves ? 14.0f : 3.0f) && (gainMoves || std::abs (raw.x) > std::abs (raw.y)))
     {
+        const float slack = gainMoves ? 14.0f : 3.0f;
         placeMoves = true;
-        origin.x = travelled.x;
+        origin.x = juce::jlimit (-slack, slack, travelled.x);
         const auto s = proc.getBandSettings (b);
         const int under = actions.neighbourBelow (b), over = actions.neighbourAbove (b);
         startLow = xForHz (s.lowHz);
@@ -1347,7 +1349,6 @@ void BandDisplay::dragEdge (const juce::MouseEvent&)
     if (touched.empty())
     {
         if (std::abs (raw.x) <= 2.0f) return;
-        origin.x = travelled.x;
         if (edgeLower >= 0) touch ("Move band edge", edgeLower, { "high" });
         if (edgeUpper >= 0) touch ("Move band edge", edgeUpper, { "low" });
     }
@@ -1367,7 +1368,6 @@ void BandDisplay::dragListen (const juce::MouseEvent&)
     if (touched.empty())
     {
         if (std::abs (raw.x) <= 2.0f) return;
-        origin.x = travelled.x;
         if (pressed.target != Target::listenHigh) touch ("Listening range", b, { "sc_low" });
         if (pressed.target != Target::listenLow) touch ("Listening range", b, { "sc_high" });
     }

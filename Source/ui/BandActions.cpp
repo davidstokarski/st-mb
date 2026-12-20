@@ -215,7 +215,7 @@ juce::String BandActions::copySettings (int band) const
 bool BandActions::pasteSettings (int band, const juce::String& text)
 {
     if (! isSettingsText (text) || ! juce::isPositiveAndBelow (band, kMaxBands) || ! proc.isBandUsed (band)) return false;
-    const auto xml = juce::parseXML (text);
+    const auto xml = text.trimEnd().endsWith ("/>") ? juce::parseXML (text) : nullptr;     // half a text would still parse
     if (xml == nullptr || ! xml->hasTagName ("STMBBand")) return false;
     beginStep ("Paste band settings");
     for (const auto& suffix : ids::bandSuffixes)
