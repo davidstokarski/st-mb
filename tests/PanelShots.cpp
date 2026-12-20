@@ -72,6 +72,19 @@ namespace
                 e.getPanel().getKnob ("gain")->showTextEntry();
                 e.getPanel().getKnob ("threshold")->showTextEntry();
             });
+            // halfway: from one band to the next, and on the way out
+            add ("panel_between", test::designState, [] (StMbEditor& e)
+            {
+                e.driveFramesManually();
+                e.selectBand (2);
+                for (int i = 0; i < 4; ++i) e.stepFrame (1.0 / 60.0);
+            });
+            add ("panel_leaving", test::designState, [] (StMbEditor& e)
+            {
+                e.driveFramesManually();
+                e.selectBand (-1);
+                for (int i = 0; i < 4; ++i) e.stepFrame (1.0 / 60.0);
+            });
             add ("panel_small", test::designState, {}, 0.75f);
         }
     } registerShots;
