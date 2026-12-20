@@ -121,7 +121,8 @@ void BandStrip::rebuildKnobs()
 {
     knobs.clear();
     if (selected < 0) return;
-    for (auto [suffix, label] : { std::pair<const char*, const char*> { "threshold", "Thresh" }, { "range", "Range" }, { "gain", "Gain" } })
+    const std::pair<const char*, const char*> controls[] = { { "threshold", "Thresh" }, { "range", "Range" }, { "gain", "Gain" } };
+    for (auto& [suffix, label] : controls)
     {
         auto k = std::make_unique<st::Knob> (proc.param (ids::band (selected, suffix)), &proc.undoManager, label);
         k->setSize (st::Knob::Size::small);

@@ -1,0 +1,72 @@
+# ST MB
+
+A multiband compressor without fixed bands. Put up to eight bands where the sound needs them, next to each other or with
+gaps: what no band covers passes untouched. Each band compresses or expands, downwards or upwards, with its own threshold,
+range, timing and side chain. It is part of the ST family, built on [st-shell](https://github.com/davidstokarski/st-shell):
+the same header, presets, A/B, undo, multiview and design language as [ST EQ](https://github.com/davidstokarski/st-eq),
+[ST Comp](https://github.com/davidstokarski/st-comp), [ST Sat](https://github.com/davidstokarski/st-sat) and
+[ST Split](https://github.com/davidstokarski/st-split).
+
+![ST MB](docs/screenshot.png)
+
+There is no release yet: build it from source (below).
+
+## Bands
+
+A new instance is empty. Click the **+** on the line to add a band there, then drag its edges, its middle or its gain.
+Two bands whose edges meet are joined: dragging that edge moves both. Every band has:
+
+| Control | What it does |
+|---|---|
+| **Mode** | **Compress** turns down what is above the threshold, **Expand** what is below it. **Compress Up** lifts what is below the threshold, **Expand Up** what is above it. |
+| **Threshold** | The level where the band starts to work (-60 to 0 dB). |
+| **Range** | The most it may change the level, up to 36 dB. The dotted line in the display. |
+| **Ratio**, **Knee** | How strongly it works (1 to 100, the last step is infinity) and how softly it starts. |
+| **Attack**, **Release**, **Auto** | How fast it follows and lets go; Auto adapts the release to the sound. |
+| **Lookahead** | Up to 20 ms, so fast hits are caught in time. Adds latency. |
+| **Gain** | Turns the whole band up or down, up to 24 dB. |
+| **Link**, **Channels** | How much both sides move together, and whether the band works on Stereo, Mid, Side, Left or Right. |
+| **Listens to** | The band itself, a range of its own, or the side-chain input (the band's range there, or a range of its own). |
+| **Solo**, **Mute**, power | Hear the band alone, take it out, or leave its range untouched. |
+
+## The whole plug-in
+
+- **Phase**: Zero Latency, or Linear Phase (adds latency).
+- **Slope** of the band edges: 12, 24 or 48 dB per octave.
+- **Oversampling**: off, 2x or 4x, for very fast attack and release times.
+- **In**, **Mix**, **Out** and **Bypass**. Latency is reported to the host, and Mix and Bypass are aligned to it.
+- The display shows the spectrum in the colours of the bands, the gain line, and the live gain change of each band as
+  threads between the line and where the level is at that moment.
+- Gestures, as everywhere in the family: drag to change, Shift to drag finely, double-click to type a value, Cmd-click
+  (Ctrl-click on Windows) to reset, right-click for the menu.
+
+## Presets
+
+25 factory presets in Basics, Mix Bus, Vocals, Drums, Bass, Guitars, Repair and Creative. They are written for tracks and
+mixes around -18 dBFS RMS, with small ranges, so a louder or quieter recording doesn't push a band too far. If a band
+does nothing or too much, move its threshold first.
+
+## Multiview
+
+The header's multiview button shows every ST plug-in in the session, track by track. ST MB's module there has the bands
+with their live gain change over the output spectrum, a bypass switch, and Threshold, Range and Gain of one band: click a
+band to turn the knobs to it.
+
+## Build & test
+
+**ST MB needs the silk style of st-shell, which is on the branch `claude/silk-redesign` until it is merged.** With an
+older checkout CMake stops and says so.
+
+```bash
+# in a folder next to this repo
+git clone -b claude/silk-redesign https://github.com/davidstokarski/st-shell.git
+
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTMB_BUILD_TESTS=ON && cmake --build build
+./build/tests/StMbPluginTests_artefacts/Release/StMbPluginTests                          # every test
+./build/tests/StMbPluginTests_artefacts/Release/StMbPluginTests --snapshot /tmp/stmb     # pictures of the window
+auval -v aufx Stmb StAu
+```
+
+It uses `../st-shell` if it is checked out next to this repo (or `-DST_SHELL_DIR=<path>`), otherwise it fetches it. On macOS
+the build installs the plug-ins into `~/Library/Audio/Plug-Ins`; `-DST_COPY_AFTER_BUILD=OFF` leaves them in the build
+folder. Windows builds run on GitHub (`.github/workflows/windows.yml`). Release: `scripts/release.sh`.

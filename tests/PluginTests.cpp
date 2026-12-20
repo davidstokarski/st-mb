@@ -539,9 +539,10 @@ static test::Suite brokenStates ("processor: broken and foreign sessions", []
         auto p = make();
         load (*p, edited ([&] (juce::XmlElement& s, juce::XmlElement&)
         {
-            for (auto [id, v] : { std::pair<const char*, const char*> { "b1_low", "-500" }, { "b1_high", "9e9" }, { "b2_threshold", "400" }, { "b2_range", "-3" },
-                                  { "b2_attack", "0" }, { "b3_mode", "17" }, { "b3_chan", "-4" }, { "b4_sc_source", "99" }, { "phase_mode", "5" },
-                                  { "oversampling", "12" }, { "slope", "7" }, { "b4_used", "3" } })
+            const std::pair<const char*, const char*> values[] = { { "b1_low", "-500" }, { "b1_high", "9e9" }, { "b2_threshold", "400" }, { "b2_range", "-3" },
+                                                                   { "b2_attack", "0" }, { "b3_mode", "17" }, { "b3_chan", "-4" }, { "b4_sc_source", "99" },
+                                                                   { "phase_mode", "5" }, { "oversampling", "12" }, { "slope", "7" }, { "b4_used", "3" } };
+            for (auto& [id, v] : values)
                 parameter (s, id)->setAttribute ("value", v);
         }), "values out of range");
         check (raw (*p, "b1_low") < 20.01f && raw (*p, "b2_threshold") < 0.01f, "they end at the nearest legal value");
@@ -1171,7 +1172,8 @@ struct Tracks : juce::Component, juce::Timer
         setLookAndFeel (&look);
         auto name = [] (StMbProcessor& p, const char* track) { juce::AudioProcessor::TrackProperties t; t.name = juce::String (track); p.updateTrackProperties (t); };
         name (own, "Mix Bus");
-        for (auto [track, preset] : { std::pair<const char*, const char*> { "Lead Vocal", "Vocal Balance" }, { "Drums", "Drum Bus Punch" }, { "Room", "Bring Up the Room" }, { "Keys", "Init" } })
+        const std::pair<const char*, const char*> tracks[] = { { "Lead Vocal", "Vocal Balance" }, { "Drums", "Drum Bus Punch" }, { "Room", "Bring Up the Room" }, { "Keys", "Init" } };
+        for (auto& [track, preset] : tracks)
         {
             auto p = make();
             for (int i = 0; i < (int) p->presets.getPresets().size(); ++i) if (p->presets.getPresets()[(size_t) i].name == preset) p->presets.loadPreset (i);
