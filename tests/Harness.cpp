@@ -1,14 +1,18 @@
 #include "Harness.h"
+#if JUCE_MAC
+ #include <filesystem>
+ #include <unistd.h>
+#endif
 
 namespace test
 {
 namespace
 {
     struct S { juce::String name; std::function<void()> run; };
-    struct J { juce::String name; std::function<void (StMbProcessor&)> setup; std::function<void (StMbEditor&)> afterOpen; float scale; int ticks; };
+    struct J { juce::String name; std::function<void (StMbProcessor&)> setup; std::function<void (StMbEditor&)> afterOpen; float scale; int ticks; MakeView make; };
     std::vector<S>& suites() { static std::vector<S> v; return v; }
     std::vector<J>& shots()  { static std::vector<J> v; return v; }
-    int passed = 0, failed = 0;
+    int passed = 0, failed = 0, skips = 0;
     juce::File shotDir;
     juce::String shotFilter;
 }
@@ -20,10 +24,37 @@ void check (bool ok, const juce::String& what)
     std::cout << "  FAILED: " << what << std::endl;
 }
 
+void skipped (const juce::String& what)
+{
+    ++skips;
+    std::cout << "  SKIPPED (needs the real engine): " << what << std::endl;
+}
+
+bool homeIsScratch()
+{
+   #if JUCE_MAC
+    return juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFileName().startsWith ("st-mb-tests-");
+   #else
+    return juce::SystemStats::getEnvironmentVariable ("CI", {}).isNotEmpty();   // a throw-away machine
+   #endif
+}
+
+bool engineIsPlaceholder()
+{
+    // far above the threshold every real compressor turns down
+    stmb::BandSettings b;
+    b.used = true;  b.thresholdDb = -40.0f;  b.ratio = 4.0f;  b.rangeDb = 12.0f;
+    return std::abs (stmb::Engine::staticGainDb (0.0f, b)) < 0.01f;
+}
+
 Suite::Suite (const char* name, std::function<void()> run) { suites().push_back ({ name, std::move (run) }); }
 Shot::Shot (const char* name, std::function<void (StMbProcessor&)> setup, std::function<void (StMbEditor&)> afterOpen, float scale, int ticks)
 {
-    shots().push_back ({ name, std::move (setup), std::move (afterOpen), scale, ticks });
+    shots().push_back ({ name, std::move (setup), std::move (afterOpen), scale, ticks, {} });
+}
+ViewShot::ViewShot (const char* name, std::function<void (StMbProcessor&)> setup, MakeView make, int ticks)
+{
+    shots().push_back ({ name, std::move (setup), {}, 1.0f, ticks, std::move (make) });
 }
 
 void set (StMbProcessor& p, const juce::String& id, float v) { auto& prm = p.param (id); prm.setValueNotifyingHost (prm.convertTo0to1 (v)); }
@@ -82,7 +113,7 @@ namespace
     struct Snapshots : juce::Timer
     {
         std::unique_ptr<StMbProcessor> p;
-        std::unique_ptr<juce::AudioProcessorEditor> ed;
+        std::unique_ptr<juce::Component> ed;
         size_t index = 0;
         int ticks = 0;
         bool opened = false;
@@ -101,8 +132,12 @@ namespace
                 if (j.setup) j.setup (*p);
                 p->applyPendingChanges();
                 runMusic (*p, 200);
-                ed.reset (p->createEditor());
-                ed->setSize (juce::roundToInt ((float) StMbEditor::designWidth * j.scale), juce::roundToInt ((float) StMbEditor::designHeight * j.scale));
+                if (j.make) ed = j.make (*p);
+                else
+                {
+                    ed.reset (p->createEditor());
+                    ed->setSize (juce::roundToInt ((float) StMbEditor::designWidth * j.scale), juce::roundToInt ((float) StMbEditor::designHeight * j.scale));
+                }
                 ticks = 0;
                 opened = false;
             }
@@ -142,7 +177,7 @@ namespace
     Shot empty  ("02_empty", {});
 }
 
-int run (int argc, char** argv)
+static int run (int argc, char** argv)
 {
     const juce::StringArray args (argv + 1, argc - 1);
     auto value = [&args] (const char* key) { const int i = args.indexOf (key); return i >= 0 && i + 1 < args.size() ? args[i + 1] : juce::String(); };
@@ -172,9 +207,25 @@ int run (int argc, char** argv)
         std::cout << "  " << (failed == f0 ? "ok" : "FAILED") << " (" << (passed - p0) << " passed, " << (failed - f0) << " failed, "
                   << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 2) << " s)" << std::endl;
     }
-    std::cout << (failed == 0 && ran > 0 ? "ALL PASSED" : "FAILED") << " (" << ran << " suites, " << passed << " checks, " << failed << " failures)" << std::endl;
+    std::cout << (failed == 0 && ran > 0 ? "ALL PASSED" : "FAILED") << " (" << ran << " suites, " << passed << " checks, " << failed << " failures"
+              << (skips > 0 ? ", " + juce::String (skips) + " SKIPPED" : juce::String()) << ")" << std::endl;
     return failed == 0 && ran > 0 ? 0 : 1;
 }
 }
 
-int main (int argc, char** argv) { return test::run (argc, argv); }
+int main (int argc, char** argv)
+{
+   #if JUCE_MAC
+    // Presets and shared settings live in the home folder, and the system does not go by HOME: without this the tests would
+    // read (and write) the user's own. Must come before anything asks for the folder.
+    const auto home = std::filesystem::temp_directory_path() / ("st-mb-tests-" + std::to_string (getpid()));
+    std::filesystem::create_directories (home / "Library");
+    setenv ("CFFIXED_USER_HOME", home.c_str(), 1);
+    const int result = test::run (argc, argv);
+    std::error_code ignored;
+    std::filesystem::remove_all (home, ignored);
+    return result;
+   #else
+    return test::run (argc, argv);
+   #endif
+}

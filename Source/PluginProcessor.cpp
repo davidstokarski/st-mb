@@ -1,13 +1,47 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "FactoryPresets.h"
+#include "ui/Strip.h"
 #include "ui/Style.h"
 
 using namespace stmb;
 
 namespace
 {
-    constexpr int kChunk = 64;   // parameter update granularity (samples)
+    constexpr int kChunk = 64;                 // parameter update granularity (samples)
+    constexpr int kPendingChangeHz = 30;       // how often a change that needs the message thread is looked for
+    constexpr float kLoudest = 1.0e6f;         // +120 dBFS: whatever is beyond is not sound
+
+    /** A broken session can hold "nan"; the engine must never see it. */
+    float value (const st::params::Ref& r) noexcept
+    {
+        const float v = r.get();
+        return std::isfinite (v) ? v : r.param->convertFrom0to1 (r.param->getDefaultValue());
+    }
+    int choice (const st::params::Ref& r, int last) noexcept { return juce::jlimit (0, last, (int) std::lround (value (r))); }
+
+    /** Silences NaN, infinity and absurd levels (one such sample would stay in the filters for ever). True if it found any. */
+    bool silenceBroken (float* d, int n) noexcept
+    {
+        bool found = false;
+        for (int i = 0; i < n; ++i)
+            if (! (std::abs (d[i]) <= kLoudest)) { d[i] = 0.0f; found = true; }
+        return found;
+    }
+
+    /** Tells the engine whether the host renders offline, if it wants to know. */
+    template <typename E> void tellOffline (E& engine, bool offline) noexcept
+    {
+        if constexpr (requires { engine.setOffline (offline); }) engine.setOffline (offline);
+    }
+
+    /** An edge pair the engine can work with, whatever automation or a session made of it: both inside the range, at
+        least the narrowest band apart. */
+    void tidyEdges (float& low, float& high) noexcept
+    {
+        low = juce::jlimit (limits::freqMin, limits::freqMax / limits::minWidth, low);
+        high = juce::jlimit (low * limits::minWidth, limits::freqMax, high);
+    }
 }
 
 void StMbProcessor::Refs::bind (juce::AudioProcessorValueTreeState& s)
@@ -29,11 +63,11 @@ void StMbProcessor::Refs::bind (juce::AudioProcessorValueTreeState& s)
     }
 }
 
-juce::StringArray StMbProcessor::asyncParameters()
+juce::StringArray StMbProcessor::latencyParameters()
 {
-    juce::StringArray a { ids::phase, ids::quality };
+    juce::StringArray a { ids::phase, ids::slope, ids::quality };
     for (int b = 0; b < kMaxBands; ++b)
-        for (auto s : { "used", "bypass", "lookahead" }) a.add (ids::band (b, s));   // these change the latency
+        for (auto suffix : { "used", "bypass", "lookahead" }) a.add (ids::band (b, suffix));
     return a;
 }
 
@@ -47,14 +81,15 @@ StMbProcessor::StMbProcessor()
     registerFactoryPresets (presets);
     stmb::style::applyTheme();
     st::Knob::setDoubleClickEntersValue (true);    // double-click types a value, Cmd-click resets
-    for (auto& id : asyncParameters()) apvts.addParameterListener (id, this);
+    for (auto& id : latencyParameters()) apvts.addParameterListener (id, this);
+    startTimerHz (kPendingChangeHz);
 }
 
 StMbProcessor::~StMbProcessor()
 {
     unregisterInstance();   // first: views of this instance (elsewhere) still use its members
-    for (auto& id : asyncParameters()) apvts.removeParameterListener (id, this);
-    cancelPendingUpdate();
+    stopTimer();
+    for (auto& id : latencyParameters()) apvts.removeParameterListener (id, this);
 }
 
 bool StMbProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -72,23 +107,26 @@ bool StMbProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
     return true;
 }
 
+//==============================================================================
 BandSettings StMbProcessor::getBandSettings (int i) const noexcept
 {
     const auto& b = refs.bands[(size_t) i];
     BandSettings s;
     s.used = b.used.getBool();          s.bypass = b.bypass.getBool();
     s.solo = b.solo.getBool();          s.mute = b.mute.getBool();
-    s.lowHz = b.low.get();              s.highHz = juce::jmax (b.high.get(), s.lowHz * limits::minWidth);
-    s.mode = juce::jlimit (0, 3, b.mode.getInt());
-    s.thresholdDb = b.threshold.get();  s.rangeDb = b.range.get();
-    s.ratio = b.ratio.get();            s.kneeDb = b.knee.get();
-    s.attackMs = b.attack.get();        s.releaseMs = b.release.get();
+    s.lowHz = value (b.low);            s.highHz = value (b.high);
+    tidyEdges (s.lowHz, s.highHz);
+    s.mode = choice (b.mode, 3);
+    s.thresholdDb = value (b.threshold); s.rangeDb = value (b.range);
+    s.ratio = value (b.ratio);          s.kneeDb = value (b.knee);
+    s.attackMs = value (b.attack);      s.releaseMs = value (b.release);
     s.autoRelease = b.autoRelease.getBool();
-    s.lookaheadMs = b.lookahead.get();  s.gainDb = b.gain.get();
-    s.link = b.link.get() * 0.01f;
-    s.channels = juce::jlimit (0, 4, b.chan.getInt());
-    s.source = juce::jlimit (0, 3, b.source.getInt());
-    s.scLowHz = b.scLow.get();          s.scHighHz = juce::jmax (b.scHigh.get(), s.scLowHz * limits::minWidth);
+    s.lookaheadMs = value (b.lookahead); s.gainDb = value (b.gain);
+    s.link = value (b.link) * 0.01f;
+    s.channels = choice (b.chan, 4);
+    s.source = choice (b.source, 3);
+    s.scLowHz = value (b.scLow);        s.scHighHz = value (b.scHigh);
+    tidyEdges (s.scLowHz, s.scHighHz);
     return s;
 }
 
@@ -96,23 +134,35 @@ EngineSettings StMbProcessor::getEngineSettings() const noexcept
 {
     EngineSettings s;
     for (int b = 0; b < kMaxBands; ++b) s.bands[(size_t) b] = getBandSettings (b);
-    s.inputDb = refs.inGain.get();
-    s.outputDb = refs.outGain.get();
-    s.mix = refs.mix.get() * 0.01f;
+    s.inputDb = value (refs.inGain);
+    s.outputDb = value (refs.outGain);
+    s.mix = value (refs.mix) * 0.01f;
     s.slope = (int) getSlope();
     s.bypass = refs.bypass.getBool();
     return s;
 }
 
+stmb::Slope StMbProcessor::getSlope() const noexcept { return (Slope) choice (refs.slope, 2); }
+stmb::Phase StMbProcessor::wantedPhase() const noexcept { return (Phase) choice (refs.phase, 1); }
+int StMbProcessor::wantedQuality() const noexcept { return choice (refs.quality, 2); }
+
+//==============================================================================
 void StMbProcessor::applyPendingChanges()
 {
-    if (! prepared) return;
-    const auto p = (Phase) juce::jlimit (0, 1, refs.phase.getInt());
-    const int q = juce::jlimit (0, 2, refs.quality.getInt());
+    changePending.store (false);   // first: a change during the work below is seen next time
+    if (! prepared.load()) return;
+
+    const auto p = wantedPhase();
+    const int q = wantedQuality();
     if (p != engine.getPhase() || q != engine.getQuality())
     {
-        suspendProcessing (true);          // re-preparing allocates: never on the audio thread
-        engine.setConfiguration (p, q);
+        // Re-preparing allocates: never on the audio thread, and not while that thread is inside the engine.
+        // suspendProcessing waits for the running block (callback lock), so it stays outside our own lock.
+        suspendProcessing (true);
+        {
+            const juce::ScopedLock sl (configLock);
+            engine.setConfiguration (p, q);
+        }
         suspendProcessing (false);
     }
     setLatencySamples (engine.latencyFor (p, q, getEngineSettings()));
@@ -121,14 +171,25 @@ void StMbProcessor::applyPendingChanges()
 void StMbProcessor::prepareToPlay (double sampleRate, int)
 {
     prepareShell (sampleRate);
-    engine.setSettings (getEngineSettings());
-    engine.prepare (sampleRate, kChunk, juce::jlimit (1, 2, getMainBusNumOutputChannels()));
-    engine.setConfiguration ((Phase) juce::jlimit (0, 1, refs.phase.getInt()), juce::jlimit (0, 2, refs.quality.getInt()));
-    prepared = true;
-    setLatencySamples (engine.latencyFor (engine.getPhase(), engine.getQuality(), getEngineSettings()));
+    const auto p = wantedPhase();
+    const int q = wantedQuality();
+    {
+        const juce::ScopedLock sl (configLock);
+        engine.setSettings (getEngineSettings());
+        engine.prepare (sampleRate, kChunk, juce::jlimit (1, 2, getMainBusNumOutputChannels()));
+        if (p != engine.getPhase() || q != engine.getQuality()) engine.setConfiguration (p, q);
+        engine.reset();
+    }
+    resetWanted.store (false);
+    prepared.store (true);
+    setLatencySamples (engine.latencyFor (p, q, getEngineSettings()));
 }
 
-void StMbProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+//==============================================================================
+void StMbProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)         { process (buffer, false); }
+void StMbProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) { process (buffer, true); }
+
+void StMbProcessor::process (juce::AudioBuffer<float>& buffer, bool forceBypass)
 {
     juce::ScopedNoDenormals noDenormals;
     const int total = buffer.getNumSamples();
@@ -136,10 +197,17 @@ void StMbProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     auto main = getBusBuffer (buffer, false, 0);
     for (int c = getMainBusNumInputChannels(); c < main.getNumChannels(); ++c) main.clear (c, 0, total);
     const int channels = juce::jmin (2, main.getNumChannels());
-    if (channels == 0) return;
+    if (channels == 0 || total == 0 || ! prepared.load()) return;
 
+    // (buffers that refer to the host's channels: no copy, no allocation)
     const bool hasSc = getBusCount (true) > 1 && getChannelCountOfBus (true, 1) > 0;
     auto sc = hasSc ? getBusBuffer (buffer, true, 1) : juce::AudioBuffer<float>();
+
+    for (int c = 0; c < channels; ++c) silenceBroken (main.getWritePointer (c), total);
+    for (int c = 0; c < juce::jmin (2, sc.getNumChannels()); ++c) silenceBroken (sc.getWritePointer (c), total);
+
+    if (resetWanted.exchange (false)) engine.reset();
+    tellOffline (engine, isNonRealtime());
 
     inputMeter.push (main.getArrayOfReadPointers(), channels, total);
     preAnalyzer.push (main.getArrayOfReadPointers(), channels, total);
@@ -155,13 +223,46 @@ void StMbProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             float* sp[2] = { sc.getWritePointer (0, start), sc.getNumChannels() > 1 ? sc.getWritePointer (1, start) : nullptr };
             scChunk.setDataToReferTo (sp, juce::jmin (2, sc.getNumChannels()), n);
         }
-        engine.setSettings (getEngineSettings());
+        auto settings = getEngineSettings();
+        settings.bypass = settings.bypass || forceBypass;
+        engine.setSettings (settings);
         engine.process (chunk, hasSc ? &scChunk : nullptr, n);
+
+        // should never happen; if it does, a click is better than silence until the next restart
+        bool broken = false;
+        for (int c = 0; c < channels; ++c) broken = silenceBroken (ptrs[c], n) || broken;
+        if (broken) engine.reset();
     }
 
     outputMeter.push (main.getArrayOfReadPointers(), channels, total);
     postAnalyzer.push (main.getArrayOfReadPointers(), channels, total);
 }
+
+//==============================================================================
+void StMbProcessor::setStateInformation (const void* data, int size)
+{
+    ProcessorBase::setStateInformation (data, size);
+    repairParameters();
+    changePending.store (true);
+    // a host that restores a session while running may ask for the latency right away
+    if (juce::MessageManager::existsAndIsCurrentThread()) applyPendingChanges();
+}
+
+void StMbProcessor::stateRestored()
+{
+    repairParameters();   // presets, too, are files that can be broken
+    applyPendingChanges();
+}
+
+void StMbProcessor::repairParameters()
+{
+    for (auto* p : getParameters())
+        if (! std::isfinite (p->getValue())) p->setValueNotifyingHost (p->getDefaultValue());
+}
+
+//==============================================================================
+std::unique_ptr<juce::Component> StMbProcessor::createStripView() { return std::make_unique<stmb::BandStrip> (*this); }
+int StMbProcessor::getStripWidth (int height) const { return stmb::BandStrip::widthFor (height); }
 
 juce::AudioProcessorEditor* StMbProcessor::createEditor() { return new StMbEditor (*this); }
 
