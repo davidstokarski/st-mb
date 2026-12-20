@@ -42,7 +42,7 @@ struct Sound
             const float white = rng.nextFloat() * 2.0f - 1.0f;
             low += 0.05f * (white - low);
             const float hit = (float) std::exp (-beat / 0.04);
-            const float v = 0.10f * sine (80.0) + 0.06f * sine (440.0) + 0.03f * sine (2500.0) + 0.02f * sine (8000.0)
+            const float v = 0.10f * sine (80.0) + 0.13f * sine (350.0) + 0.03f * sine (2500.0) + 0.02f * sine (8000.0)
                           + hit * (0.22f * white + 0.25f * sine (60.0)) + 0.1f * low;
             for (int c = 0; c < channels; ++c) b.setSample (c, i, level * v * (c == 0 ? 1.0f : 0.8f) + (c == 1 ? 0.02f * low : 0.0f));
         }
