@@ -63,6 +63,10 @@ private:
     juce::CriticalSection configLock;
 
     void process (juce::AudioBuffer<float>&, bool forceBypass);
+    /** Audio thread: getEngineSettings() without the bands that nobody can hear. */
+    stmb::EngineSettings settingsNow;
+    void updateSettings() noexcept;
+    void readCommon (stmb::EngineSettings&) const noexcept;
     void repairParameters();
     stmb::Phase wantedPhase() const noexcept;
     int wantedQuality() const noexcept;

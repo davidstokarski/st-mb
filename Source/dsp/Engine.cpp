@@ -33,7 +33,7 @@ namespace
                 while (fs / rate > 50000.0) rate *= 2;
                 c.firLength = 8192 * rate * c.os;                   // 170 ms: edges down to 30 Hz keep their shape
                 c.partition = 512 * rate * c.os;
-                c.firLatency = (4096 + 512) * rate;
+                c.firLatency = 4096 * rate;
             }
             return c;
         }
@@ -120,22 +120,38 @@ struct Engine::Impl
     std::atomic<bool> offline { false };
     bool prepared = false;
 
-    EngineSettings settings;
+    EngineSettings settings, given;                   // as used; as they came in
+    // what follows from them, worked out when they change
+    float inputGain = 1.0f, outputGain = 1.0f;
+    Ranges audible;
+    bool everything = true;
+    LinearSplitter::Spec spec;
     bool snap = true;                                 // the next block starts at its settings, without gliding there
 
     // ---- histories at the base rate, all written at `pos`
     struct Ring
     {
         std::vector<float> data;
+
+        /** n samples from `at` on are one or two pieces in a row: use (first index, how many come before it, length). */
+        template <typename Use> void pieces (juce::uint32 at, int n, Use&& use) const noexcept
+        {
+            const size_t begin = at & (data.size() - 1);
+            const int head = (int) juce::jmin ((size_t) n, data.size() - begin);
+            use (begin, 0, head);
+            if (head < n) use ((size_t) 0, head, n - head);
+        }
         void write (juce::uint32 at, const float* x, int n) noexcept
         {
-            const size_t mask = data.size() - 1;
-            for (int i = 0; i < n; ++i) data[(at + (juce::uint32) i) & mask] = x[i];
+            pieces (at, n, [&] (size_t to, int from, int len) { std::copy (x + from, x + from + len, data.data() + to); });
         }
         void fill (juce::uint32 at, float v, int n) noexcept
         {
-            const size_t mask = data.size() - 1;
-            for (int i = 0; i < n; ++i) data[(at + (juce::uint32) i) & mask] = v;
+            pieces (at, n, [&] (size_t to, int, int len) { std::fill (data.data() + to, data.data() + to + len, v); });
+        }
+        void read (juce::uint32 at, float* out, int n) const noexcept
+        {
+            pieces (at, n, [&] (size_t from, int to, int len) { std::copy (data.data() + from, data.data() + from + len, out + to); });
         }
     };
     std::array<Ring, 2> raw, gained;
@@ -148,12 +164,12 @@ struct Engine::Impl
         std::array<int, kMaxBands> gain {};
         bool operator== (const Delays& o) const noexcept { return audio == o.audio && gain == o.gain; }
     };
-    Delays delays, nextDelays;
+    Delays wanted, delays, nextDelays;
     Ramp delayFade;
     bool delayFading = false;
 
     // ---- bands
-    struct Voice { BandShelves shelves; Ramp amount; bool on = false; Vec2 lastGain = Vec2::all (0.0); };
+    struct Voice { BandShelves shelves; Ramp amount; bool on = false; Vec2 lastGain = pair (0.0); };
     struct Band
     {
         Detector detector;
@@ -165,6 +181,7 @@ struct Engine::Impl
         std::array<Ring, 2> change;
         Ring fixed, level;                            // amount * gain; detector level
         int quiet = 1 << 30;                          // samples since the band last did anything
+        int blank = 0;                                // samples of nothing its histories have got in a row
         bool active = false;
         Ramp solo, mute;
 
@@ -197,6 +214,7 @@ struct Engine::Impl
     {
         const double rate = fs.load();
         config = Config::make (rate, phase, quality);
+        settingsChanged();
         const int maxLook = (int) std::ceil (limits::lookaheadMaxMs * 0.001 * rate) + 1;
         const auto size = (size_t) juce::nextPowerOfTwo (maxLook + config.latency() + 2 * kSub);
         for (auto* set : { &raw, &gained }) for (auto& r : *set) r.data.assign (size, 0.0f);
@@ -209,11 +227,20 @@ struct Engine::Impl
             b.gain.prepare (rate, 20.0);
         }
         for (auto* s : { &inGain, &outGain, &mix, &bypass }) s->prepare (rate, 20.0);
-        if (config.firLength > 0) splitter.prepare (config.firLength, config.partition, rate * config.os, LinearSplitter::Spec::from (settings));
+        if (config.firLength > 0) splitter.prepare (config.firLength, config.partition, rate * config.os, spec);
         else splitter.release();
         latency.store (latencyOf (phase, quality, settings));
         prepared = true;
         resetState();
+    }
+
+    void settingsChanged() noexcept
+    {
+        inputGain = st::dsp::dbToGain (settings.inputDb);
+        outputGain = st::dsp::dbToGain (settings.outputDb);
+        audible = Ranges::audible (settings, everything);
+        spec = LinearSplitter::Spec::from (settings);
+        wanted = wantedDelays();
     }
 
     int latencyOf (Phase p, int q, const EngineSettings& s) const noexcept
@@ -235,6 +262,7 @@ struct Engine::Impl
             b.detector.reset();
             b.active = false;
             b.quiet = 1 << 30;
+            b.blank = (int) raw[0].data.size();
             for (auto& v : b.voices) v.on = false;
         }
         for (auto& a : auditions) a.on = false;
@@ -260,10 +288,9 @@ struct Engine::Impl
     /** Reads n samples written `delay` samples ago (the two settings cross-faded while a change is on its way). */
     void readBack (const Ring& r, float* out, int n, int delayNow, int delayNext) const noexcept
     {
-        const size_t mask = r.data.size() - 1;
-        const auto a = pos - (juce::uint32) delayNow;
-        for (int i = 0; i < n; ++i) out[i] = r.data[(a + (juce::uint32) i) & mask];
+        r.read (pos - (juce::uint32) delayNow, out, n);
         if (! delayFading || delayNow == delayNext) return;
+        const size_t mask = r.data.size() - 1;
         const auto b = pos - (juce::uint32) delayNext;
         const float step = (delayFade.now - delayFade.before) / (float) n;
         float f = delayFade.before;
@@ -296,14 +323,14 @@ struct Engine::Impl
 
         if (starting)
         {
-            inGain.setCurrentAndTarget (st::dsp::dbToGain (settings.inputDb));
-            outGain.setCurrentAndTarget (st::dsp::dbToGain (settings.outputDb));
+            inGain.setCurrentAndTarget (inputGain);
+            outGain.setCurrentAndTarget (outputGain);
             mix.setCurrentAndTarget (juce::jlimit (0.0f, 1.0f, settings.mix));
             bypass.setCurrentAndTarget (settings.bypass ? 1.0f : 0.0f);
-            delays = wantedDelays();
+            delays = wanted;
         }
-        inGain.setTarget (st::dsp::dbToGain (settings.inputDb));
-        outGain.setTarget (st::dsp::dbToGain (settings.outputDb));
+        inGain.setTarget (inputGain);
+        outGain.setTarget (outputGain);
         mix.setTarget (juce::jlimit (0.0f, 1.0f, settings.mix));
         bypass.setTarget (settings.bypass ? 1.0f : 0.0f);
 
@@ -312,16 +339,21 @@ struct Engine::Impl
         for (int c = 0; c < 2; ++c)
         {
             const float* in = io[stereo ? c : 0];
-            for (int i = 0; i < n; ++i) x[c][i] = std::isnan (in[i]) ? 0.0f : juce::jlimit (-1.0e6f, 1.0e6f, in[i]);
+            for (int i = 0; i < n; ++i)
+            {
+                const float v = in[i], low = v < -1.0e6f ? -1.0e6f : v;
+                x[c][i] = low >= -1.0e6f ? (low > 1.0e6f ? 1.0e6f : low) : 0.0f;      // not a number: 0
+            }
             raw[(size_t) c].write (pos, x[c], n);
         }
-        for (int i = 0; i < n; ++i) { const float g = inGain.getNext(); x[0][i] *= g; x[1][i] *= g; }
+        if (inGain.isSmoothing()) for (int i = 0; i < n; ++i) { const float g = inGain.getNext(); x[0][i] *= g; x[1][i] *= g; }
+        else if (const float g = inGain.getCurrent(); ! juce::exactlyEqual (g, 1.0f)) for (auto& c : x) for (int i = 0; i < n; ++i) c[i] *= g;
         for (size_t c = 0; c < 2; ++c) gained[c].write (pos, x[c], n);
 
         // ---- lookahead changes
         if (! delayFading)
         {
-            nextDelays = wantedDelays();
+            nextDelays = wanted;
             if (! (nextDelays == delays)) { delayFading = true; delayFade.snap (false); }
         }
         if (delayFading) delayFade.advance (true, (float) (n / (0.012 * rate)));
@@ -354,23 +386,41 @@ struct Engine::Impl
             for (size_t c = 0; c < 2; ++c)
             {
                 readBack (gained[c], y[c], n, delays.audio + config.latency(), nextDelays.audio + config.latency());
+                if (juce::exactlyEqual (keep0, 1.0f) && juce::exactlyEqual (keep1, 1.0f)) { for (int i = 0; i < n; ++i) y[c][i] += wet[c][i]; continue; }
                 float k = keep0;
                 for (int i = 0; i < n; ++i) { k += step; y[c][i] = (juce::exactlyEqual (k, 1.0f) ? y[c][i] : k * y[c][i]) + wet[c][i]; }
             }
         }
 
         // ---- output, bypass
-        float dry[2][kSub], sum = 0.0f;
-        for (size_t c = 0; c < 2; ++c) readBack (raw[c], dry[c], n, delays.audio + config.latency(), nextDelays.audio + config.latency());
-        for (int i = 0; i < n; ++i)
+        const int outputs = stereo ? 2 : 1;
+        if (bypass.isSmoothing() || outGain.isSmoothing() || bypass.getCurrent() > 0.0f)
         {
-            const float g = outGain.getNext(), b = bypass.getNext();
-            for (int c = 0; c < (stereo ? 2 : 1); ++c)
+            float dry[2][kSub];
+            for (size_t c = 0; c < 2; ++c) readBack (raw[c], dry[c], n, delays.audio + config.latency(), nextDelays.audio + config.latency());
+            for (int i = 0; i < n; ++i)
             {
-                const float v = y[c][i] * g;
-                io[c][i] = b >= 1.0f ? dry[c][i] : v + b * (dry[c][i] - v);
-                sum += io[c][i];
+                const float g = outGain.getNext(), b = bypass.getNext();
+                for (int c = 0; c < outputs; ++c)
+                {
+                    const float v = y[c][i] * g;
+                    io[c][i] = b >= 1.0f ? dry[c][i] : v + b * (dry[c][i] - v);
+                }
             }
+        }
+        else
+        {
+            const float g = outGain.getCurrent();
+            for (int c = 0; c < outputs; ++c) for (int i = 0; i < n; ++i) io[c][i] = y[c][i] * g;
+        }
+        float sum = 0.0f;                             // not a number or far too loud: both show up in it
+        for (int c = 0; c < outputs; ++c)
+        {
+            float part[8] {};
+            int i = 0;
+            for (; i + 8 <= n; i += 8) for (int k = 0; k < 8; ++k) part[k] += std::abs (io[c][i + k]);
+            for (; i < n; ++i) part[0] += std::abs (io[c][i]);
+            for (float p : part) sum += p;
         }
 
         // ---- meters, read where the audio is
@@ -381,11 +431,15 @@ struct Engine::Impl
             float change[2][kSub], lvl[kSub];
             for (size_t c = 0; c < 2; ++c) readBack (band.change[c], change[c], n, delays.gain[b], nextDelays.gain[b]);
             readBack (band.level, lvl, n, delays.gain[b], nextDelays.gain[b]);
-            for (int i = 0; i < n; ++i)
+            for (auto& c : change)
             {
-                strongestChange[b] = strongest (strongest (strongestChange[b], change[0][i]), change[1][i]);
-                loudest[b] = juce::jmax (loudest[b], lvl[i]);
+                float down = 0.0f, up = 0.0f;
+                for (int i = 0; i < n; ++i) { down = c[i] < down ? c[i] : down; up = c[i] > up ? c[i] : up; }
+                strongestChange[b] = strongest (strongest (strongestChange[b], down), up);
             }
+            float top = loudest[b];
+            for (int i = 0; i < n; ++i) top = lvl[i] > top ? lvl[i] : top;
+            loudest[b] = top;
         }
 
         if (delayFading && delayFade.now >= 1.0f) { delays = nextDelays; delayFading = false; }
@@ -405,7 +459,7 @@ struct Engine::Impl
         const int order = slopeOrder ((Slope) settings.slope);
         const float ramp = (float) (n / (0.02 * rate));
         Vec2 mainPairs[kSub], sidePairs[kSub];
-        for (int i = 0; i < n; ++i) mainPairs[i] = Vec2::make (x[0][i], x[1][i]);
+        bool mainReady = false;
         const int sideChannels = side != nullptr ? side->getNumChannels() : 0;
         const bool sideMono = sideChannels == 1;
         bool sideReady = false;
@@ -419,6 +473,7 @@ struct Engine::Impl
             if (on && ! band.active)
             {
                 band.active = true;
+                band.blank = 0;
                 band.detector.setSettings (s, order, true);
                 band.detector.reset();
                 band.gain.setCurrentAndTarget (s.gainDb);
@@ -429,9 +484,11 @@ struct Engine::Impl
             }
             if (! band.active)
             {
+                if (band.blank >= (int) raw[0].data.size()) continue;      // there is nothing else left in them
                 for (auto& r : band.change) r.fill (pos, 0.0f, n);
                 band.fixed.fill (pos, 0.0f, n);
                 band.level.fill (pos, -120.0f, n);
+                band.blank += n;
                 continue;
             }
 
@@ -452,9 +509,15 @@ struct Engine::Impl
                         const float in = side->getSample (c, at + i);
                         v[c] = std::isnan (in) ? 0.0f : juce::jlimit (-1.0e6f, 1.0e6f, in);
                     }
-                    sidePairs[i] = Vec2::make (v[0], sideMono ? v[0] : v[1]);
+                    sidePairs[i] = pair (v[0], sideMono ? v[0] : v[1]);
                 }
                 sideReady = true;
+            }
+
+            if (! external && ! mainReady)
+            {
+                for (int i = 0; i < n; ++i) mainPairs[i] = pair (x[0][i], x[1][i]);
+                mainReady = true;
             }
 
             float change[2][kSub], level[kSub], fixed[kSub];
@@ -463,7 +526,8 @@ struct Engine::Impl
 
             const float step = (band.amount.now - band.amount.before) / (float) n;
             float a = band.amount.before;
-            for (int i = 0; i < n; ++i)
+            if (band.amount.still() && a >= 1.0f && ! band.gain.isSmoothing()) std::fill (fixed, fixed + n, band.gain.getCurrent());
+            else for (int i = 0; i < n; ++i)
             {
                 a += step;
                 fixed[i] = a * band.gain.getNext();
@@ -497,7 +561,7 @@ struct Engine::Impl
                 voice.shelves.start (key);
                 voice.on = true;
                 voice.amount.snap (full);
-                voice.lastGain = Vec2::all (full ? 1.0e9 : 0.0);
+                voice.lastGain = pair (full ? 1.0e9 : 0.0);
                 band.lastLin[v][0] = band.lastLin[v][1] = 1.0f;
                 band.voice = v;
             };
@@ -537,7 +601,20 @@ struct Engine::Impl
         const double rate = fs.load (std::memory_order_relaxed);
         const int os = config.os;
         const double toW = juce::MathConstants<double>::twoPi / (rate * os), top = 0.96 * juce::MathConstants<double>::pi;
-        for (int i = 0; i < m; ++i) before[i] = lanes[i] = Vec2::make (osAudio[0][i], osAudio[1][i]);
+
+        // nothing to do: no band, everything audible
+        bool idle = os == 1 && everything && ! starting && auditions[(size_t) audition].on && auditions[(size_t) audition].pass
+                    && auditions[(size_t) audition].amount.now >= 1.0f && ! auditions[(size_t) (1 - audition)].on;
+        for (auto& band : bands) idle = idle && ! band.active;
+        if (idle)
+        {
+            keep0 = keep1 = 1.0f;
+            for (int c = 0; c < 2; ++c) std::copy (osAudio[c], osAudio[c] + n, wet[c]);
+            return;
+        }
+
+        for (int i = 0; i < m; ++i) lanes[i] = pair (osAudio[0][i], osAudio[1][i]);
+        if (os > 1 || mix0 < 1.0f || mix1 < 1.0f) std::copy (lanes, lanes + m, before);
 
         for (size_t b = 0; b < kMaxBands; ++b)
         {
@@ -574,9 +651,9 @@ struct Engine::Impl
                     if (channelsNow == Channels::side || channelsNow == Channels::right) g0 = 0.0;
                     const bool moving = edges || ! juce::exactlyEqual (g0, voice.lastGain[0]) || ! juce::exactlyEqual (g1, voice.lastGain[1]);
                     if (midSide) for (int i = 0; i < count; ++i) v[i] = stmb::midSide (v[i]);
-                    voice.shelves.process (v, count, Vec2::make (g0, g1), lowW, highW, moving);
+                    voice.shelves.process (v, count, pair (g0, g1), lowW, highW, moving);
                     if (midSide) for (int i = 0; i < count; ++i) v[i] = leftRight (v[i]);
-                    voice.lastGain = Vec2::make (g0, g1);
+                    voice.lastGain = pair (g0, g1);
                 }
                 at = end;
             }
@@ -601,8 +678,7 @@ struct Engine::Impl
     void listen (int n, int m, float& keep0, float& keep1, bool starting) noexcept
     {
         const double rate = fs.load (std::memory_order_relaxed);
-        bool everything = true;
-        const auto wanted = Ranges::audible (settings, everything);
+        const auto& wantedRanges = audible;
         const int order = slopeOrder ((Slope) settings.slope);
 
         auto start = [&] (int i, bool full)
@@ -611,14 +687,14 @@ struct Engine::Impl
             a.on = true;
             a.pass = everything;
             a.amount.snap (full);
-            if (! everything) a.filter.start (wanted, order, rate * config.os);
+            if (! everything) a.filter.start (wantedRanges, order, rate * config.os);
             audition = i;
         };
         if (starting) auditions[0].on = auditions[1].on = false;
         if (! auditions[0].on && ! auditions[1].on) start (0, true);
         auto& current = auditions[(size_t) audition];
-        const bool same = current.pass == everything && (everything || current.filter.sameShape (wanted, order));
-        if (same) { if (! everything) current.filter.setTarget (wanted); }
+        const bool same = current.pass == everything && (everything || current.filter.sameShape (wantedRanges, order));
+        if (same) { if (! everything) current.filter.setTarget (wantedRanges); }
         else if (! auditions[(size_t) (1 - audition)].on) start (1 - audition, false);
 
         const float ramp = (float) (n / (0.03 * rate));
@@ -634,7 +710,7 @@ struct Engine::Impl
         if (keep0 >= 1.0f && keep1 >= 1.0f) return;
 
         const double glide = 1.0 - std::exp (-n / (0.012 * rate));
-        std::fill (heard, heard + m, Vec2::all (0.0));
+        std::fill (heard, heard + m, pair (0.0));
         for (auto& a : auditions)
         {
             if (! a.on) continue;
@@ -651,7 +727,7 @@ struct Engine::Impl
     {
         const double rate = fs.load (std::memory_order_relaxed);
         const int os = config.os;
-        splitter.setSpec (LinearSplitter::Spec::from (settings));
+        splitter.setSpec (spec);
         if (offline.load (std::memory_order_relaxed)) splitter.designNow();
 
         bool any = false;
@@ -821,6 +897,8 @@ void Engine::setOffline (bool b) noexcept { impl->offline.store (b); }
 
 void Engine::setSettings (const EngineSettings& s) noexcept
 {
+    if (s == impl->given && impl->prepared) return;       // asked for every block
+    impl->given = s;
     auto& t = impl->settings;
     t = s;
     t.slope = juce::jlimit (0, 2, s.slope);
@@ -831,8 +909,11 @@ void Engine::setSettings (const EngineSettings& s) noexcept
         b.gainDb = juce::jlimit (-limits::gainMax, limits::gainMax, b.gainDb);
         b.channels = juce::jlimit (0, 4, b.channels);
     }
+    impl->settingsChanged();
     impl->latency.store (impl->latencyOf (impl->phase, impl->quality, t));
 }
+
+bool Engine::isBandBusy (int b) const noexcept { return impl->bands[(size_t) b].active; }
 
 void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<float>* sidechain, int n) noexcept
 {

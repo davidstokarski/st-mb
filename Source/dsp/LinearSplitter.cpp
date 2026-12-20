@@ -27,13 +27,12 @@ void LinearSplitter::prepare (int firLength, int partition, double sampleRate, c
     P = partition;
     fs = sampleRate;
     parts = L / P;
-    bins = P + 1;
     fftSize = 2 * P;
-    fftAudio = std::make_unique<juce::dsp::FFT> (juce::roundToInt (std::log2 (fftSize)));
-    fftPart = std::make_unique<juce::dsp::FFT> (juce::roundToInt (std::log2 (fftSize)));
+    fftAudio = std::make_unique<st::dsp::RealFft> (juce::roundToInt (std::log2 (fftSize)));
+    fftPart = std::make_unique<st::dsp::RealFft> (juce::roundToInt (std::log2 (fftSize)));
     fftDesign = std::make_unique<juce::dsp::FFT> (juce::roundToInt (std::log2 (2 * L)));
     for (auto& v : input) v.assign ((size_t) fftSize, 0.0f);
-    for (auto& v : history) v.assign ((size_t) (parts * bins), Cpx {});
+    for (auto& v : history) v.assign ((size_t) (parts * fftSize), 0.0f);
     for (auto& b : blocks)
     {
         b.now.assign ((size_t) (kMaxRegions * 2 * P), 0.0f);
@@ -41,10 +40,10 @@ void LinearSplitter::prepare (int firLength, int partition, double sampleRate, c
         b.regionsNow = b.regionsOld = 0;
         b.fading = false;
     }
-    work.assign ((size_t) (2 * fftSize), 0.0f);
-    partWork.assign ((size_t) (2 * fftSize), 0.0f);
+    work.assign ((size_t) fftSize, 0.0f);
+    partWork.assign ((size_t) fftSize, 0.0f);
     designWork.assign ((size_t) (4 * L), 0.0f);
-    sum.assign ((size_t) bins, Cpx {});
+    sums.assign ((size_t) (4 * kMaxRegions * fftSize), 0.0f);
     for (auto& s : slots) { s.numRegions = 0; s.spectra.clear(); s.spectra.shrink_to_fit(); }
     for (auto& s : steps) { s = Step {}; s.fir.assign ((size_t) L, 0.0f); }
 
@@ -63,7 +62,7 @@ void LinearSplitter::prepare (int firLength, int partition, double sampleRate, c
     setSpec (spec);
     design (spec);
     startBlock();
-    for (int i = 0; i < 3; ++i) { runJobs (jobs); transform(); }       // picks the FIRs up and finishes the fade into them
+    for (int i = 0; i < 3; ++i) transform();                               // picks the FIRs up and finishes the fade into them
     reset();
     startThread (juce::Thread::Priority::normal);
 }
@@ -71,7 +70,8 @@ void LinearSplitter::prepare (int firLength, int partition, double sampleRate, c
 void LinearSplitter::reset() noexcept
 {
     for (auto& v : input) std::fill (v.begin(), v.end(), 0.0f);
-    for (auto& v : history) std::fill (v.begin(), v.end(), Cpx {});
+    for (auto& v : history) std::fill (v.begin(), v.end(), 0.0f);
+    std::fill (sums.begin(), sums.end(), 0.0f);
     for (auto& b : blocks)
     {
         std::fill (b.now.begin(), b.now.end(), 0.0f);
@@ -188,7 +188,7 @@ void LinearSplitter::design (const Spec& spec)
         slot.masks[(size_t) slot.numRegions++] = mask;
         regions.push_back ({ lo, hi });
     }
-    const size_t needed = (size_t) (slot.numRegions * parts * bins);
+    const size_t needed = (size_t) (slot.numRegions * parts * fftSize);
     if (slot.spectra.size() < needed) slot.spectra.resize (needed);       // this slot belongs to the worker right now
 
     // ---- a FIR per region, cut into partitions; silent partitions (high edges ring only briefly) are skipped
@@ -217,9 +217,8 @@ void LinearSplitter::design (const Spec& spec)
         {
             std::fill (partWork.begin(), partWork.end(), 0.0f);
             std::copy (fir.data() + p * P, fir.data() + (p + 1) * P, partWork.begin());
-            fftPart->performRealOnlyForwardTransform (partWork.data(), true);
-            auto* d = slot.spectra.data() + (size_t) ((r * parts + p) * bins);
-            for (int b = 0; b < bins; ++b) d[b] = { partWork[(size_t) (2 * b)], partWork[(size_t) (2 * b + 1)] };
+            auto* d = slot.spectra.data() + (size_t) ((r * parts + p) * fftSize);
+            fftPart->forward (partWork.data(), d, d + P);
         }
     }
     writerSlot = shared.exchange (writerSlot | kFresh, std::memory_order_acq_rel) & 3;
@@ -243,24 +242,24 @@ int LinearSplitter::push (const float* left, const float* right, int n, View& no
 
 void LinearSplitter::finish() noexcept
 {
-    runJobs ((int) (((juce::int64) jobs * fill + P - 1) / P));
     if (fill == P) { transform(); fill = 0; }
+    else runJobs ((int) (((juce::int64) jobs * fill + P - 1) / P));
 }
 
-/** A partition is full: its spectra join the history, the block in the making is shown and the next one begins. */
+/** A partition is full: its spectra join the history, the block in the making gets its last part and is shown, and the
+    next one begins. */
 void LinearSplitter::transform() noexcept
 {
-    shown = 1 - shown;
+    runJobs (jobs);
     head = (head + 1) % parts;
     for (size_t c = 0; c < 2; ++c)
     {
-        std::copy (input[c].begin(), input[c].end(), work.begin());
-        std::fill (work.begin() + fftSize, work.end(), 0.0f);
-        fftAudio->performRealOnlyForwardTransform (work.data(), true);
-        auto* d = history[c].data() + (size_t) (head * bins);
-        for (int b = 0; b < bins; ++b) d[b] = { work[(size_t) (2 * b)], work[(size_t) (2 * b + 1)] };
+        auto* d = history[c].data() + (size_t) (head * fftSize);
+        fftAudio->forward (input[c].data(), d, d + P);
         std::copy (input[c].begin() + P, input[c].end(), input[c].begin());
     }
+    finishJobs();
+    shown = 1 - shown;
     startBlock();
 }
 
@@ -283,41 +282,56 @@ void LinearSplitter::startBlock() noexcept
     jobsDone = 0;
 }
 
+LinearSplitter::Job LinearSplitter::jobAt (Block& b, int index) noexcept
+{
+    const bool isOld = index >= 2 * b.regionsNow;
+    const int j = isOld ? index - 2 * b.regionsNow : index;
+    return { &slots[(size_t) (isOld ? previousSlot : activeSlot)], j / 2, j % 2, (isOld ? b.old : b.now).data() + j * P };
+}
+
+/** The part of the next block that comes from input that is already here: everything but the FIRs' partition 1. */
 void LinearSplitter::runJobs (int upTo) noexcept
 {
     auto& b = blocks[(size_t) (1 - shown)];
     for (; jobsDone < upTo; ++jobsDone)
     {
-        const bool isOld = jobsDone >= 2 * b.regionsNow;
-        const int j = isOld ? jobsDone - 2 * b.regionsNow : jobsDone;
-        convolve (slots[(size_t) (isOld ? previousSlot : activeSlot)], j / 2, j % 2, (isOld ? b.old : b.now).data() + j * P);
+        float* sum = sums.data() + (size_t) (jobsDone * fftSize);
+        std::fill (sum, sum + fftSize, 0.0f);
+        // seen from here that block begins one partition after the one that is filling up now, hence p - 2
+        addPartitions (jobAt (b, jobsDone), 2, sum);
     }
 }
 
-void LinearSplitter::convolve (const Slot& slot, int r, int c, float* out) noexcept
+/** The newest partition has arrived: partition 1 of every FIR, and back to samples. */
+void LinearSplitter::finishJobs() noexcept
 {
-    // `head` is the partition before the one this output belongs to, hence p - 1
-    std::fill (sum.begin(), sum.end(), Cpx {});
-    auto* __restrict y = reinterpret_cast<float*> (sum.data());
-    for (int p = slot.firstPart[(size_t) r]; p <= slot.lastPart[(size_t) r]; ++p)
+    auto& b = blocks[(size_t) (1 - shown)];
+    for (int i = 0; i < jobs; ++i)
     {
-        const auto* h = reinterpret_cast<const float*> (slot.spectra.data() + (size_t) ((r * parts + p) * bins));
-        const auto* x = reinterpret_cast<const float*> (history[(size_t) c].data() + (size_t) (((head - (p - 1) + parts) % parts) * bins));
-        for (int b = 0; b < bins; ++b)
-        {
-            const float xr = x[2 * b], xi = x[2 * b + 1], hr = h[2 * b], hi = h[2 * b + 1];
-            y[2 * b]     += xr * hr - xi * hi;
-            y[2 * b + 1] += xr * hi + xi * hr;
-        }
+        const auto job = jobAt (b, i);
+        float* sum = sums.data() + (size_t) (i * fftSize);
+        addPartitions (job, 1, sum);
+        fftAudio->inverse (sum, sum + P, work.data());
+        std::copy (work.begin() + P, work.end(), job.out);
     }
-    std::copy (y, y + 2 * bins, work.begin());
-    for (int b = 1; b < P; ++b)
+}
+
+/** sum += partitions of the FIR (from = 1: that one; from = 2: all the others) times the input they meet; partition `from`
+    meets the newest. */
+void LinearSplitter::addPartitions (const Job& job, int from, float* sum) noexcept
+{
+    const auto& slot = *job.slot;
+    const int first = juce::jmax (from, slot.firstPart[(size_t) job.region]);
+    const int last = from == 1 ? juce::jmin (1, slot.lastPart[(size_t) job.region]) : slot.lastPart[(size_t) job.region];
+    const float* x[64];
+    const float* h[64];
+    int count = 0;
+    for (int p = first; p <= last && count < 64; ++p)
     {
-        work[(size_t) (2 * (fftSize - b))] = y[2 * b];
-        work[(size_t) (2 * (fftSize - b) + 1)] = -y[2 * b + 1];
+        x[count] = history[(size_t) job.channel].data() + (size_t) (((head - (p - from) + 2 * parts) % parts) * fftSize);
+        h[count++] = slot.spectra.data() + (size_t) ((job.region * parts + p) * fftSize);
     }
-    fftAudio->performRealOnlyInverseTransform (work.data());
-    std::copy (work.begin() + P, work.begin() + fftSize, out);
+    st::dsp::addSpectra (sum, x, h, count, P);
 }
 
 } // namespace stmb

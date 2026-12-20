@@ -1,5 +1,5 @@
 #pragma once
-#include <juce_dsp/juce_dsp.h>
+#include <st_shell/st_shell.h>
 
 namespace stmb
 {
@@ -73,13 +73,29 @@ private:
     /** y[i] = scale * sum over k of taps[k] * (the two samples at equal distance around the centre between two samples) */
     void symmetric (const float* x, float* y, int n, float scale) const noexcept
     {
-        std::fill (y, y + n, 0.0f);
-        for (int k = 0; k < Side; ++k)
+        using namespace st::dsp;
+        float t[Side];
+        for (int k = 0; k < Side; ++k) t[k] = taps[k] * scale;
+        x += Side - 1;
+        int i = 0;
+        for (; i + 16 <= n; i += 16)
         {
-            const float t = taps[k] * scale;
-            const float* a = x + Side - 1 - k;
-            const float* b = x + Side + k;
-            for (int i = 0; i < n; ++i) y[i] += t * (a[i] + b[i]);
+            Float4 p = four (0.0f), q = p, r = p, s = p;
+            const float* a = x + i;
+            const float* b = x + i + 1;
+            for (int k = 0; k < Side; ++k, --a, ++b)
+            {
+                const Float4 c = four (t[k]);
+                p += c * (load4 (a) + load4 (b));          q += c * (load4 (a + 4) + load4 (b + 4));
+                r += c * (load4 (a + 8) + load4 (b + 8));  s += c * (load4 (a + 12) + load4 (b + 12));
+            }
+            store4 (y + i, p); store4 (y + i + 4, q); store4 (y + i + 8, r); store4 (y + i + 12, s);
+        }
+        for (; i < n; ++i)
+        {
+            float sum = 0.0f;
+            for (int k = 0; k < Side; ++k) sum += t[k] * (x[i - k] + x[i + 1 + k]);
+            y[i] = sum;
         }
     }
     static double bessel (double x) noexcept

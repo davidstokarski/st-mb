@@ -17,6 +17,8 @@ struct BandSettings
     int channels = (int) Channels::stereo;
     int source = (int) Source::band;
     float scLowHz = 200.0f, scHighHz = 1200.0f;
+
+    ST_EQUAL_IF_ALL_MEMBERS_ARE (BandSettings)
 };
 
 struct EngineSettings
@@ -25,6 +27,8 @@ struct EngineSettings
     float inputDb = 0.0f, outputDb = 0.0f, mix = 1.0f;   // mix 0..1
     int slope = (int) Slope::db24;
     bool bypass = false;
+
+    ST_EQUAL_IF_ALL_MEMBERS_ARE (EngineSettings)
 };
 
 /** ST MB's whole signal path, independent of AudioProcessor (offline testable).
@@ -62,6 +66,9 @@ public:
     int getLatencySamples() const noexcept;
 
     void setSettings (const EngineSettings&) noexcept;
+
+    /** Audio thread: false while nothing of this band can be heard any more, so its settings don't matter (except `used`). */
+    bool isBandBusy (int band) const noexcept;
 
     /** While the host renders offline, Linear Phase designs its filters inside process() (may lock and allocate), so a
         bounce has every edge movement in its place. Live (the default) they follow a few ms later from a worker thread. */

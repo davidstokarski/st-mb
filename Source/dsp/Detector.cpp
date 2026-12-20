@@ -65,10 +65,13 @@ void Detector::reset() noexcept
     for (int c = 0; c < 2; ++c) { running[c] = held[c] = 0.0f; gain[c] = slow[c] = heard[c] = 0.0; lastPeak[c] = -1.0f; }
     blockCount = blockIndex = 0;
     speedLimit = 1.0;
+    if (ready) designFilters();     // the running form takes the cleared state over
 }
 
 void Detector::setSettings (const BandSettings& b, int filterOrder, bool snap) noexcept
 {
+    if (! snap && ready && filterOrder == orderGiven && b == settings) return;   // asked for every 64 samples
+    orderGiven = filterOrder;
     const auto before = settings;
     settings = b;
 
@@ -82,6 +85,7 @@ void Detector::setSettings (const BandSettings& b, int filterOrder, bool snap) n
 
     if (snap || reshaped || ! juce::exactlyEqual ((double) lo, lowTarget) || ! juce::exactlyEqual ((double) hi, highTarget))
     {
+        unload();
         if (lowOn && ! hasLow) state[0] = state[1] = SectionState {};
         if (highOn && ! hasHigh) state[2] = state[3] = SectionState {};
         order = newOrder;  hasLow = lowOn;  hasHigh = highOn;
@@ -122,6 +126,39 @@ void Detector::designFilters() noexcept
     // A narrow range loses level between its own skirts: take it back, so a tone in the middle reads its true level.
     const double r = std::pow (std::sqrt (low / high), 2.0 * order);
     level = (float) ((hasLow && hasHigh) ? 1.0 + r : 1.0);
+
+    int count = 0;
+    if (hasLow)  for (int i = 0; i < n; ++i) which[count++] = i;
+    if (hasHigh) for (int i = 0; i < n; ++i) which[count++] = 2 + i;
+    cuts.load (coeffs.data(), state.data(), which, count);
+    ready = true;
+}
+
+void Detector::approach (double& from, double goal, double up, double down, double sign, float* out, int n) noexcept
+{
+    // it never passes the goal, so the speed is the same all the way
+    const double speed = goal < from ? up : down;
+    if (n < 4)
+    {
+        double g = from;
+        for (int i = 0; i < n; ++i) { g += speed * (goal - g); out[i] = (float) (sign * g); }
+        from = g;
+        return;
+    }
+    // two samples at a time
+    const double keep = 1.0 - speed, step = speed * goal, one = from * keep + step, two = one * keep + step;
+    const Vec2 keep2 = pair (keep * keep), step2 = pair (step * keep + step), s = pair (sign);
+    Vec2 g = pair (one, two);
+    int i = 0;
+    for (; i + 2 <= n; i += 2)
+    {
+        const Vec2 o = s * g;
+        out[i] = (float) o[0];
+        out[i + 1] = (float) o[1];
+        from = g[1];
+        g = g * keep2 + step2;
+    }
+    if (i < n) { from = from * keep + step; out[i] = (float) (sign * from); }
 }
 
 void Detector::process (const Vec2* input, int n, float* gain0, float* gain1, float* levelDb) noexcept
@@ -131,40 +168,53 @@ void Detector::process (const Vec2* input, int n, float* gain0, float* gain1, fl
         const double a = 1.0 - std::exp (-n / (0.012 * fs));
         RangeFilter::approach (low, lowTarget, a);
         RangeFilter::approach (high, highTarget, a);
+        unload();
         designFilters();
     }
 
     // ---- the listening range of the chosen component
     float peak[2][64];
-    const int sections = order / 2;
     const auto channels = (Channels) settings.channels;
     const bool stereo = channels == Channels::stereo;
-    for (int i = 0; i < n; ++i)
+    Vec2 part[64];
+    switch (channels)
     {
-        Vec2 v = input[i];
-        switch (channels)
-        {
-            case Channels::mid:    v = Vec2::all (0.5 * (v[0] + v[1])); break;
-            case Channels::side:   v = Vec2::all (0.5 * (v[0] - v[1])); break;
-            case Channels::left:   v = Vec2::all (v[0]); break;
-            case Channels::right:  v = Vec2::all (v[1]); break;
-            case Channels::stereo: break;
-        }
-        if (hasLow)  for (int s = 0; s < sections; ++s) v = state[(size_t) s].tick (coeffs[(size_t) s], v);
-        if (hasHigh) for (int s = 0; s < sections; ++s) v = state[(size_t) (2 + s)].tick (coeffs[(size_t) (2 + s)], v);
-        peak[0][i] = level * (float) std::abs (v[0]);
-        peak[1][i] = level * (float) std::abs (v[1]);
+        case Channels::mid:    for (int i = 0; i < n; ++i) part[i] = pair (0.5 * (input[i][0] + input[i][1])); input = part; break;
+        case Channels::side:   for (int i = 0; i < n; ++i) part[i] = pair (0.5 * (input[i][0] - input[i][1])); input = part; break;
+        case Channels::left:   for (int i = 0; i < n; ++i) part[i] = firstOf (input[i]);  input = part; break;
+        case Channels::right:  for (int i = 0; i < n; ++i) part[i] = secondOf (input[i]); input = part; break;
+        case Channels::stereo: break;
+    }
+    {
+        Vec2 heardNow[64];
+        cuts.run (input, n, [&heardNow] (int i, Vec2 v) { heardNow[i] = v; });
+        const double g = (double) level * cuts.getGain();
+        for (int i = 0; i < n; ++i) peak[0][i] = (float) std::abs (g * heardNow[i][0]);
+        for (int i = 0; i < n; ++i) peak[1][i] = (float) std::abs (g * heardNow[i][1]);
     }
 
     // ---- highest peak of the last half period
-    for (int i = 0; i < n; ++i)
+    for (int i = 0; i < n;)
     {
+        const int len = juce::jmin (n - i, juce::jmax (1, blockLength - blockCount));   // (a moved edge may have made it shorter)
         for (int c = 0; c < 2; ++c)
         {
-            running[c] = juce::jmax (running[c], peak[c][i]);
-            peak[c][i] = juce::jmax (running[c], held[c]);
+            float* p = peak[c] + i;
+            const float top = st::dsp::peakOf (p, len);
+            if (top <= held[c] && running[c] <= held[c])        // nothing new: that is most of the time
+            {
+                running[c] = juce::jmax (running[c], top);
+                std::fill (p, p + len, held[c]);
+                continue;
+            }
+            float r = running[c];
+            const float h = held[c];
+            for (int k = 0; k < len; ++k) { r = p[k] > r ? p[k] : r; p[k] = r > h ? r : h; }
+            running[c] = r;
         }
-        if (++blockCount >= blockLength)
+        i += len;
+        blockCount += len;
+        if (blockCount >= blockLength)
         {
             blockCount = 0;
             for (int c = 0; c < 2; ++c)
@@ -203,13 +253,19 @@ void Detector::process (const Vec2* input, int n, float* gain0, float* gain1, fl
             speedLimit *= std::exp2 ((end - start) / (0.005 * fs));
         }
 
-        for (int i = start; i < end; ++i)
+        for (int i = start, until = end; i < end; i = until)
         {
-            const float loudest = juce::jmax (peak[0][i], peak[1][i]);
+            // the held peak often stays the same for a while: then the goal does, too
+            const float p0 = peak[0][i], p1 = peak[1][i];
+            until = i + 1;
+            while (until < end && juce::exactlyEqual (peak[0][until], p0) && juce::exactlyEqual (peak[1][until], p1)) ++until;
+            const int len = until - i;
+
+            const float loudest = juce::jmax (p0, p1);
             for (int c = 0; c < (two ? 2 : 1); ++c)
             {
-                const float p = two ? peak[c][i] + link * (loudest - peak[c][i]) : loudest;
-                if (! juce::exactlyEqual (p, lastPeak[c]))          // the held peak often stays the same for a while
+                const float own = c == 0 ? p0 : p1, p = two ? own + link * (loudest - own) : loudest;
+                if (! juce::exactlyEqual (p, lastPeak[c]))
                 {
                     lastPeak[c] = p;
                     lastDb[c] = st::dsp::fastGainToDb (p, -120.0f);
@@ -217,20 +273,28 @@ void Detector::process (const Vec2* input, int n, float* gain0, float* gain1, fl
                 }
                 const double goal = sign * lastTarget[c];
                 double g = sign * gain[c];
-                g += (goal < g ? att : rel) * (goal - g);
-                gain[c] = sign * g;
-                if (dual)
+                if (! dual)
                 {
-                    double s = sign * slow[c];
-                    s += (goal < s ? slowAttack : slowRelease) * (goal - s);
-                    slow[c] = sign * s;
-                    g = juce::jmin (g, s);
+                    approach (g, goal, att, rel, sign, out[c] + i, len);
+                    gain[c] = sign * g;
+                    heard[c] = gain[c];
+                    continue;
                 }
-                heard[c] = sign * g;
-                out[c][i] = (float) heard[c];
+                double s = sign * slow[c], now = g;
+                for (int k = i; k < until; ++k)
+                {
+                    g += (goal < g ? att : rel) * (goal - g);
+                    s += (goal < s ? slowAttack : slowRelease) * (goal - s);
+                    now = juce::jmin (g, s);
+                    out[c][k] = (float) (sign * now);
+                }
+                gain[c] = sign * g;
+                slow[c] = sign * s;
+                heard[c] = sign * now;
             }
-            if (! two) out[1][i] = out[0][i];
-            levelDb[i] = two ? juce::jmax (lastDb[0], lastDb[1]) : lastDb[0];
+            const float shown = two ? juce::jmax (lastDb[0], lastDb[1]) : lastDb[0];
+            for (int k = i; k < until; ++k) levelDb[k] = shown;
+            if (! two) std::copy (out[0] + i, out[0] + until, out[1] + i);
         }
         if (! two) { gain[1] = gain[0]; slow[1] = slow[0]; heard[1] = heard[0]; lastPeak[1] = -1.0f; }
         for (auto& g : gain) if (std::abs (g) < 1.0e-9) g = 0.0;

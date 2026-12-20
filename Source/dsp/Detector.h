@@ -56,10 +56,17 @@ private:
     double low = 200.0, high = 1200.0, lowTarget = 200.0, highTarget = 1200.0;
     float level = 1.0f;
     bool hasLow = true, hasHigh = true;
-    std::array<SectionState, 4> state;
+    std::array<SectionState, 4> state;              // only up to date between unload() and designFilters()
     std::array<SectionCoeffs, 4> coeffs;
+    SteadyCuts cuts;                                // this is what runs
+    int which[SteadyCuts::kMax] {};                 // its sections
     double damping[2] {};
+    bool ready = false;
+    int orderGiven = 0;
+    void unload() noexcept { cuts.store (state.data(), which); }
     void designFilters() noexcept;
+    /** Goes on from `from` towards `goal` (dB) for n samples and writes them, with `sign` back on. */
+    static void approach (double& from, double goal, double up, double down, double sign, float* out, int n) noexcept;
 
     // peak of the last half period: 8 blocks of peaks plus the running one
     std::array<std::array<float, 8>, 2> blocks {};

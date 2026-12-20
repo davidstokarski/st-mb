@@ -13,7 +13,7 @@ struct SectionCoeffs { Vec2 a1, a2, a3, m0, m1, m2; };
 
 struct SectionState
 {
-    Vec2 s1 = Vec2::all (0.0), s2 = Vec2::all (0.0);
+    Vec2 s1 = pair (0.0), s2 = pair (0.0);
 
     inline Vec2 tick (const SectionCoeffs& c, Vec2 x) noexcept
     {
@@ -28,6 +28,97 @@ struct SectionState
 
 /** Damping (1 / Q) of section i of a Butterworth filter of even order. */
 inline double butterworthDamping (int order, int i) noexcept { return 2.0 * std::cos (juce::MathConstants<double>::pi * (2 * i + 1) / (2.0 * order)); }
+
+//==============================================================================
+/** Low and high cuts in series (the sections RangeFilter::cut makes) while their coefficients stand still: the same filters
+    in the direct form, which needs less than half the work. The trapezoidal state stays the one that counts; load() takes
+    it over and store() gives it back, so a change of coefficients goes on exactly as if the filters had always run in that
+    form. */
+class SteadyCuts
+{
+public:
+    static constexpr int kMax = 8;
+
+    /** The first `n` of `which` name the sections in the order they follow each other. */
+    void load (const SectionCoeffs* coeffs, const SectionState* states, const int* which, int n) noexcept
+    {
+        count = n;
+        total = 1.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const auto& c = coeffs[which[i]];
+            const auto& s = states[which[i]];
+            auto& m = maps[i];
+            const double a1 = c.a1[0], a2 = c.a2[0], a3 = c.a3[0], m1 = c.m1[0], m2 = c.m2[0];
+            const bool low = c.m0[0] > 0.5;                                   // a low cut: numerator 1 -2 1, else 1 2 1
+            first[i] = low ? -2.0 : 2.0;
+            p1[i] = 2.0 * (a3 - a1);
+            p2[i] = (2.0 * a1 - 1.0) * (1.0 - 2.0 * a3) + 4.0 * a2 * a2;
+            total *= low ? a1 : a3;                                           // the sections run at unity; the gain comes last
+            // the direct form's state: what comes out in the next two samples if nothing goes in
+            const double c1 = m1 * a1 + m2 * a2, c2 = m2 * (1.0 - a3) - m1 * a2;
+            m.a = c1;                                       m.b = c2;
+            m.c = c1 * (2.0 * a3 - 1.0) + c2 * 2.0 * a2;    m.d = c2 * (1.0 - 2.0 * a1) - c1 * 2.0 * a2;
+            m.scale = total;
+            const double k = 1.0 / total;
+            z1[i] = k * (m.a * s.s1 + m.b * s.s2);
+            z2[i] = k * (m.c * s.s1 + m.d * s.s2);
+        }
+    }
+    void store (SectionState* states, const int* which) const noexcept
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& m = maps[i];
+            const double k = m.scale / (m.a * m.d - m.b * m.c);
+            states[which[i]].s1 = k * (m.d * z1[i] - m.b * z2[i]);
+            states[which[i]].s2 = k * (m.a * z2[i] - m.c * z1[i]);
+        }
+    }
+    /** Calls use (i, y) with every filtered sample; multiply it by getGain(). */
+    template <typename Use> void run (const Vec2* x, int n, Use&& use) noexcept
+    {
+        switch (count)
+        {
+            case 0: for (int i = 0; i < n; ++i) use (i, x[i]); break;
+            case 1: runSections<1> (x, n, use); break;
+            case 2: runSections<2> (x, n, use); break;
+            case 3: runSections<3> (x, n, use); break;
+            case 4: runSections<4> (x, n, use); break;
+            case 5: runSections<5> (x, n, use); break;
+            case 6: runSections<6> (x, n, use); break;
+            case 7: runSections<7> (x, n, use); break;
+            default: runSections<8> (x, n, use); break;
+        }
+    }
+    double getGain() const noexcept { return total; }
+
+private:
+    struct Map { double a = 1.0, b = 0.0, c = 0.0, d = 1.0, scale = 1.0; };
+    int count = 0;
+    double total = 1.0, first[kMax] {}, p1[kMax] {}, p2[kMax] {};
+    Map maps[kMax];
+    Vec2 z1[kMax], z2[kMax];
+
+    template <int sections, typename Use> void runSections (const Vec2* x, int n, Use&& use) noexcept
+    {
+        Vec2 b[sections], a1[sections], a2[sections], s1[sections], s2[sections];
+        for (int s = 0; s < sections; ++s) { b[s] = pair (first[s]); a1[s] = pair (p1[s]); a2[s] = pair (p2[s]); s1[s] = z1[s]; s2[s] = z2[s]; }
+        for (int i = 0; i < n; ++i)
+        {
+            Vec2 v = x[i];
+            for (int s = 0; s < sections; ++s)
+            {
+                const Vec2 y = v + s1[s];
+                s1[s] = s2[s] + b[s] * v - a1[s] * y;
+                s2[s] = v - a2[s] * y;
+                v = y;
+            }
+            use (i, v);
+        }
+        for (int s = 0; s < sections; ++s) { z1[s] = s1[s]; z2[s] = s2[s]; }
+    }
+};
 
 //==============================================================================
 /** One band's equaliser: a Butterworth-style high shelf of +G dB at the low edge and one of -G dB at the high edge, in
@@ -66,19 +157,24 @@ public:
         (rad/sample). `moving` = false: nothing changed since the last call. */
     void process (Vec2* x, int n, Vec2 gainDb, double lowW, double highW, bool moving) noexcept
     {
+        const bool linked = juce::exactlyEqual (gainDb[0], gainDb[1]);
         if (moving || ! hasCoeffs)
         {
-            design (gainDb, lowW, highW);
-            if (! hasCoeffs) { current = target; broad = broadTarget; hasCoeffs = true; }
-            else { glide (x, n); return; }
+            if (linked) designLinked (gainDb[0], lowW, highW); else design (gainDb, lowW, highW);
+            if (! hasCoeffs) { current = target; broad = broadTarget; hasCoeffs = true; same = linked; }
+            else
+            {
+                if (linked && same && numSections > 0) glideLinked (x, n); else glide (x, n);
+                same = linked;
+                return;
+            }
         }
         if (numSections == 0) { for (int i = 0; i < n; ++i) x[i] = x[i] * broad; return; }
-        for (int i = 0; i < n; ++i)
-        {
-            Vec2 y = x[i];
-            for (int s = 0; s < numSections; ++s) y = state[(size_t) s].tick (current[(size_t) s], y);
-            x[i] = y;
-        }
+        auto* s = state.data();
+        const auto* c = current.data();
+        if (numSections == 1) { hold<1> (x, n, s, c); return; }
+        if (numSections == 2) { hold<2> (x, n, s, c); return; }
+        for (int i = 0; i < numSections; i += 4) hold<4> (x, n, s + i, c + i);
     }
 
 private:
@@ -87,12 +183,27 @@ private:
     double damping[4] {}, rotation[4] {};
     std::array<SectionState, 8> state;
     std::array<SectionCoeffs, 8> current, target;
-    Vec2 broad = Vec2::all (1.0), broadTarget = Vec2::all (1.0);
-    bool hasCoeffs = false;
+    Vec2 broad = pair (1.0), broadTarget = pair (1.0);
+    bool hasCoeffs = false, same = false;                       // same: both lanes have the same coefficients
+
+    /** Nothing moves. */
+    template <int sections> static void hold (Vec2* x, int n, SectionState* states, const SectionCoeffs* coeffs) noexcept
+    {
+        SectionState s[sections];
+        SectionCoeffs c[sections];
+        for (int i = 0; i < sections; ++i) { s[i] = states[i]; c[i] = coeffs[i]; }
+        for (int i = 0; i < n; ++i)
+        {
+            Vec2 y = x[i];
+            for (int k = 0; k < sections; ++k) y = s[k].tick (c[k], y);
+            x[i] = y;
+        }
+        for (int i = 0; i < sections; ++i) states[i] = s[i];
+    }
 
     void glide (Vec2* x, int n) noexcept
     {
-        const Vec2 f = Vec2::all (1.0 / n);
+        const Vec2 f = pair (1.0 / n);
         if (numSections == 0)
         {
             const Vec2 d = (broadTarget - broad) * f;
@@ -100,37 +211,86 @@ private:
             broad = broadTarget;
             return;
         }
-        std::array<SectionCoeffs, 8> step;
-        for (int s = 0; s < numSections; ++s)
+        int s = 0;
+        for (; s + 2 <= numSections; s += 2) glideSections<2> (x, n, f, &state[(size_t) s], &current[(size_t) s], &target[(size_t) s]);
+        if (s < numSections) glideSections<1> (x, n, f, &state[(size_t) s], &current[(size_t) s], &target[(size_t) s]);
+        current = target;
+    }
+    template <int sections> static void glideSections (Vec2* x, int n, Vec2 f, SectionState* states, const SectionCoeffs* from, const SectionCoeffs* to) noexcept
+    {
+        SectionState s[sections];
+        SectionCoeffs c[sections], d[sections];
+        for (int i = 0; i < sections; ++i)
         {
-            auto& c = current[(size_t) s]; auto& t = target[(size_t) s]; auto& d = step[(size_t) s];
-            d.a1 = (t.a1 - c.a1) * f;  d.a2 = (t.a2 - c.a2) * f;  d.a3 = (t.a3 - c.a3) * f;
-            d.m0 = (t.m0 - c.m0) * f;  d.m1 = (t.m1 - c.m1) * f;  d.m2 = (t.m2 - c.m2) * f;
+            s[i] = states[i]; c[i] = from[i];
+            d[i].a1 = (to[i].a1 - c[i].a1) * f;  d[i].a2 = (to[i].a2 - c[i].a2) * f;  d[i].a3 = (to[i].a3 - c[i].a3) * f;
+            d[i].m0 = (to[i].m0 - c[i].m0) * f;  d[i].m1 = (to[i].m1 - c[i].m1) * f;  d[i].m2 = (to[i].m2 - c[i].m2) * f;
         }
         for (int i = 0; i < n; ++i)
         {
             Vec2 y = x[i];
-            for (int s = 0; s < numSections; ++s)
+            for (int k = 0; k < sections; ++k)
             {
-                auto& c = current[(size_t) s]; const auto& d = step[(size_t) s];
-                c.a1 += d.a1; c.a2 += d.a2; c.a3 += d.a3; c.m0 += d.m0; c.m1 += d.m1; c.m2 += d.m2;
-                y = state[(size_t) s].tick (c, y);
+                c[k].a1 += d[k].a1; c[k].a2 += d[k].a2; c[k].a3 += d[k].a3; c[k].m0 += d[k].m0; c[k].m1 += d[k].m1; c[k].m2 += d[k].m2;
+                y = s[k].tick (c[k], y);
             }
             x[i] = y;
         }
+        for (int i = 0; i < sections; ++i) states[i] = s[i];
+    }
+
+    void glideLinked (Vec2* x, int n) noexcept
+    {
+        auto* s = state.data();
+        const auto* c = current.data();
+        const auto* t = target.data();
+        if (numSections == 1)      glideTogether<1> (x, n, s, c, t);
+        else if (numSections == 2) glideTogether<2> (x, n, s, c, t);
+        else for (int i = 0; i < numSections; i += 4) glideTogether<4> (x, n, s + i, c + i, t + i);
         current = target;
+    }
+    /** The same for both lanes: then two coefficients share a vector and half as many have to be moved along. */
+    template <int sections> static void glideTogether (Vec2* x, int n, SectionState* states, const SectionCoeffs* from, const SectionCoeffs* to) noexcept
+    {
+        const Vec2 f = pair (1.0 / n);
+        Vec2 s1[sections], s2[sections], a[sections], b[sections], m[sections], da[sections], db[sections], dm[sections];
+        for (int k = 0; k < sections; ++k)
+        {
+            const auto& c = from[k];
+            const auto& t = to[k];
+            s1[k] = states[k].s1;                         s2[k] = states[k].s2;
+            a[k] = pair (c.a1[0], c.a2[0]);         da[k] = (pair (t.a1[0], t.a2[0]) - a[k]) * f;
+            b[k] = pair (c.a3[0], c.m0[0]);         db[k] = (pair (t.a3[0], t.m0[0]) - b[k]) * f;
+            m[k] = pair (c.m1[0], c.m2[0]);         dm[k] = (pair (t.m1[0], t.m2[0]) - m[k]) * f;
+        }
+        for (int i = 0; i < n; ++i)
+        {
+            Vec2 y = x[i];
+            for (int k = 0; k < sections; ++k)
+            {
+                a[k] += da[k]; b[k] += db[k]; m[k] += dm[k];
+                const Vec2 v3 = y - s2[k];
+                const Vec2 v1 = firstOf (a[k]) * s1[k] + secondOf (a[k]) * v3;
+                const Vec2 v2 = s2[k] + secondOf (a[k]) * s1[k] + firstOf (b[k]) * v3;
+                s1[k] = v1 + v1 - s1[k];
+                s2[k] = v2 + v2 - s2[k];
+                y = secondOf (b[k]) * y + firstOf (m[k]) * v1 + secondOf (m[k]) * v2;
+            }
+            x[i] = y;
+        }
+        for (int k = 0; k < sections; ++k) { states[k].s1 = s1[k]; states[k].s2 = s2[k]; }
     }
 
     /** A conjugate pair at radius w (rad/sample) and the given damping, as the section's squared and damped frequency. */
     struct Pair { Vec2 g2, gk; };
     static Pair place (Vec2 w, double damp, double rot) noexcept
     {
-        const Vec2 h = (0.5 * damp) * w, u = least (rot * w, juce::MathConstants<double>::pi) * Vec2::all (0.5);
+        const Vec2 h = (0.5 * damp) * w, u = least (rot * w, juce::MathConstants<double>::pi) * pair (0.5);
         const Vec2 h2 = h * h, u2 = u * u;
-        const Vec2 sh = h * (1.0 + h2 * (1.0 / 6 + h2 * (1.0 / 120 + h2 * (1.0 / 5040 + h2 * (1.0 / 362880 + h2 * (1.0 / 39916800 + h2 * (1.0 / 6227020800.0 + h2 * Vec2::all (1.0 / 1307674368000.0))))))));
-        const Vec2 sn = u * (1.0 + u2 * (-1.0 / 6 + u2 * (1.0 / 120 + u2 * (-1.0 / 5040 + u2 * (1.0 / 362880 + u2 * (-1.0 / 39916800 + u2 * Vec2::all (1.0 / 6227020800.0)))))));
+        const Vec2 sh = h * (1.0 + h2 * (1.0 / 6 + h2 * (1.0 / 120 + h2 * (1.0 / 5040 + h2 * (1.0 / 362880 + h2 * (1.0 / 39916800 + h2 * (1.0 / 6227020800.0 + h2 * pair (1.0 / 1307674368000.0))))))));
+        const Vec2 sn = u * (1.0 + u2 * (-1.0 / 6 + u2 * (1.0 / 120 + u2 * (-1.0 / 5040 + u2 * (1.0 / 362880 + u2 * (-1.0 / 39916800 + u2 * pair (1.0 / 6227020800.0)))))));
         const Vec2 sh2 = sh * sh, sn2 = sn * sn;
-        const Vec2 d = Vec2::all (1.0) / (sh2 + 1.0 - sn2);
+        const Vec2 d = pair (1.0) / (sh2 + 1.0 - sn2);
         return { (sh2 + sn2) * d, 2.0 * sh * root (1.0 + sh2) * d };
     }
 
@@ -139,7 +299,7 @@ private:
     {
         const Pair p = place (poles, damp, rot), z = place (zeros, damp, rot);
         const Vec2 top = dc * p.g2 / z.g2, g = root (p.g2);
-        c.a1 = Vec2::all (1.0) / (1.0 + p.gk + p.g2);
+        c.a1 = pair (1.0) / (1.0 + p.gk + p.g2);
         c.a2 = g * c.a1;
         c.a3 = p.g2 * c.a1;
         c.m0 = top;
@@ -147,13 +307,35 @@ private:
         c.m2 = dc - top;
     }
 
+    /** design() with the same gain in both lanes: the poles and the zeros of a section are placed side by side instead. */
+    void designLinked (double gainDb, double lowW, double highW) noexcept
+    {
+        constexpr double toLog = 0.11512925464970228;   // ln (10) / 20
+        if (numSections == 0) { broadTarget = pair (std::exp (gainDb * toLog)); return; }
+        const double rho = std::exp (gainDb * (toLog / (2.0 * key.order))), inv = 1.0 / rho;
+        int s = 0;
+        const auto add = [&] (double poles, double zeros, double dc)
+        {
+            for (int i = 0; i < half; ++i)
+            {
+                const Pair both = place (pair (poles, zeros), damping[i], rotation[i]);
+                const double g2 = both.g2[0], gk = both.gk[0], top = dc * g2 / both.g2[1], g = std::sqrt (g2), a1 = 1.0 / (1.0 + gk + g2);
+                auto& c = target[(size_t) s++];
+                c.a1 = pair (a1);   c.a2 = pair (g * a1);                          c.a3 = pair (g2 * a1);
+                c.m0 = pair (top);  c.m1 = pair (top * (both.gk[1] - gk) / g);     c.m2 = pair (dc - top);
+            }
+        };
+        if (! key.lowOpen) add (lowW * rho, lowW * inv, 1.0);
+        if (! key.highOpen) { const double r2 = rho * rho; add (highW * inv, highW * rho, key.lowOpen ? r2 * r2 : 1.0); }
+    }
+
     void design (Vec2 gainDb, double lowW, double highW) noexcept
     {
         constexpr double toLog = 0.11512925464970228;   // ln (10) / 20
-        if (numSections == 0) { broadTarget = Vec2::make (std::exp (gainDb[0] * toLog), std::exp (gainDb[1] * toLog)); return; }
+        if (numSections == 0) { broadTarget = pair (std::exp (gainDb[0] * toLog), std::exp (gainDb[1] * toLog)); return; }
         const double k = toLog / (2.0 * key.order);
         const double r0 = std::exp (gainDb[0] * k), r1 = juce::exactlyEqual (gainDb[0], gainDb[1]) ? r0 : std::exp (gainDb[1] * k);
-        const Vec2 rho = Vec2::make (r0, r1), inv = Vec2::all (1.0) / rho, one = Vec2::all (1.0);
+        const Vec2 rho = pair (r0, r1), inv = pair (1.0) / rho, one = pair (1.0);
         int s = 0;
         if (! key.lowOpen)       // high shelf, +G above the low edge
             for (int i = 0; i < half; ++i) makeSection (target[(size_t) s++], lowW * rho, lowW * inv, damping[i], rotation[i], one);
@@ -197,6 +379,7 @@ public:
         else for (int i = 0; i < sections; ++i) damping[i] = butterworthDamping (order / 2, i % (order / 4));
         ranges = wanted = r;
         for (auto& s : state) s = SectionState {};
+        loaded = false;
         design();
     }
     bool sameShape (const Ranges& r, int slopeOrderToUse) const noexcept
@@ -221,20 +404,10 @@ public:
         const double dg = (double) (g1 - g0) / n;
         for (int r = 0; r < ranges.count; ++r)
         {
-            auto* lowCut = &state[(size_t) (r * 8)];
-            auto* highCut = lowCut + 4;
-            const bool hasLow = ranges.low[(size_t) r] > 0.0, hasHigh = ranges.high[(size_t) r] < 1.0e8;
-            const auto* cl = &coeffs[(size_t) (r * 8)];
-            const auto* ch = cl + 4;
+            auto& c = cuts[(size_t) r];
+            const double all = c.getGain();
             double g = g0;
-            for (int i = 0; i < n; ++i)
-            {
-                Vec2 v = x[i];
-                if (hasLow)  for (int s = 0; s < sections; ++s) v = lowCut[s].tick (cl[s], v);
-                if (hasHigh) for (int s = 0; s < sections; ++s) v = highCut[s].tick (ch[s], v);
-                g += dg;
-                y[i] += g * v;
-            }
+            c.run (x, n, [&] (int i, Vec2 v) { g += dg; y[i] += (g * all) * v; });
         }
     }
 
@@ -254,8 +427,32 @@ private:
     Ranges ranges, wanted;
     std::array<SectionState, Ranges::kMax * 8> state;
     std::array<SectionCoeffs, Ranges::kMax * 8> coeffs;
+    std::array<SteadyCuts, Ranges::kMax> cuts;      // these run; `state` is only up to date while the coefficients change
+    bool loaded = false;
+
+    /** The sections of a range that are in use, in their order. */
+    int sectionsOf (int r, int (&which)[8]) const noexcept
+    {
+        int n = 0;
+        if (ranges.low[(size_t) r] > 0.0)    for (int s = 0; s < sections; ++s) which[n++] = s;
+        if (ranges.high[(size_t) r] < 1.0e8) for (int s = 0; s < sections; ++s) which[n++] = 4 + s;
+        return n;
+    }
 
     void design() noexcept
+    {
+        int which[8];
+        if (loaded)
+            for (int r = 0; r < ranges.count; ++r) { sectionsOf (r, which); cuts[(size_t) r].store (&state[(size_t) (r * 8)], which); }
+        place();
+        for (int r = 0; r < ranges.count; ++r)
+        {
+            const int n = sectionsOf (r, which);
+            cuts[(size_t) r].load (&coeffs[(size_t) (r * 8)], &state[(size_t) (r * 8)], which, n);
+        }
+        loaded = true;
+    }
+    void place() noexcept
     {
         for (int r = 0; r < ranges.count; ++r)
             for (int side = 0; side < 2; ++side)
@@ -271,7 +468,7 @@ public:
     {
         const double g = std::tan (juce::MathConstants<double>::pi * juce::jmin (hz, 0.49 * sampleRate) / sampleRate);
         const double a1 = 1.0 / (1.0 + g * (g + k));
-        return { Vec2::all (a1), Vec2::all (g * a1), Vec2::all (g * g * a1), Vec2::all (lowCut ? 1.0 : 0.0), Vec2::all (lowCut ? -k : 0.0), Vec2::all (lowCut ? -1.0 : 1.0) };
+        return { pair (a1), pair (g * a1), pair (g * g * a1), pair (lowCut ? 1.0 : 0.0), pair (lowCut ? -k : 0.0), pair (lowCut ? -1.0 : 1.0) };
     }
 };
 

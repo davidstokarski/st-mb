@@ -1,6 +1,5 @@
 #pragma once
 #include "Engine.h"
-#include <complex>
 #include <mutex>
 
 namespace stmb
@@ -12,11 +11,11 @@ namespace stmb
     step(its high edge). So the regions always add up to the original exactly, joined bands are flat through their edge,
     and bands that overlap simply share a region (their gains multiply there) instead of cancelling each other.
 
-    FFT convolution in equal partitions: the two input spectra are shared by every region. The FIRs start one partition
-    late (they are zero there anyway, being windowed), so an output partition depends only on input that is complete one
-    partition earlier: the work is spread evenly over the time in between instead of coming in one burst. The FIRs are designed on a
-    worker thread, handed over through a lock-free triple buffer (the audio thread only swaps an index) and cross-faded
-    over one partition. Latency: half the FIR + one partition. */
+    FFT convolution in equal partitions: the two input spectra are shared by every region. The FIRs are zero in their first
+    partition (being windowed), so an output partition depends only on input that is complete when it begins: the
+    partitions cost no latency. All but the newest input is known one partition earlier; that part of the work is spread
+    evenly over the time in between. The FIRs are designed on a worker thread, handed over through a lock-free triple buffer
+    (the audio thread only swaps an index) and cross-faded over one partition. Latency: half the FIR. */
 class LinearSplitter : private juce::Thread
 {
 public:
@@ -66,15 +65,14 @@ public:
     void finish() noexcept;
 
 private:
-    using Cpx = std::complex<float>;
-    int L = 0, P = 0, bins = 0, parts = 0, fftSize = 0;
+    int L = 0, P = 0, parts = 0, fftSize = 0;                                   // a spectrum: fftSize floats, see st::dsp::RealFft
     double fs = 48000.0;
 
     struct Slot
     {
         int numRegions = 0;
         std::array<int, kMaxRegions> masks {}, firstPart {}, lastPart {};
-        std::vector<Cpx> spectra;                                               // [region][part][bin], grown by the worker
+        std::vector<float> spectra;                                             // [region][part], grown by the worker
     };
     std::array<Slot, 4> slots;
     static constexpr int kFresh = 4;
@@ -82,9 +80,9 @@ private:
     int writerSlot = 3, activeSlot = 0, previousSlot = 1;
 
     // ---- audio
-    std::unique_ptr<juce::dsp::FFT> fftAudio;
+    std::unique_ptr<st::dsp::RealFft> fftAudio;
     std::array<std::vector<float>, 2> input;                                    // the last 2 P samples
-    std::array<std::vector<Cpx>, 2> history;                                    // spectra of the last `parts` partitions
+    std::array<std::vector<float>, 2> history;                                   // spectra of the last `parts` partitions
     struct Block                                                                // the region signals of one partition
     {
         std::vector<float> now, old;
@@ -95,13 +93,15 @@ private:
     std::array<Block, 2> blocks;
     int shown = 0;                                                              // the block that is heard; the other one is in the making
     int jobs = 0, jobsDone = 0;                                                 // one job: one channel of one region
-    std::vector<float> work;
-    std::vector<Cpx> sum;
+    std::vector<float> work, sums;                                              // sums: one spectrum per job
     int head = 0, fill = 0;
     void transform() noexcept;
     void startBlock() noexcept;
     void runJobs (int upTo) noexcept;
-    void convolve (const Slot&, int region, int channel, float* out) noexcept;
+    void finishJobs() noexcept;
+    struct Job { const Slot* slot; int region, channel; float* out; };
+    Job jobAt (Block&, int index) noexcept;
+    void addPartitions (const Job&, int from, float* sum) noexcept;
 
     // ---- audio -> worker: the wanted spec behind a sequence counter
     Spec lastSent;
@@ -113,7 +113,8 @@ private:
 
     // ---- worker
     std::mutex designLock;                                                      // worker against designNow(), never the audio thread
-    std::unique_ptr<juce::dsp::FFT> fftDesign, fftPart;
+    std::unique_ptr<juce::dsp::FFT> fftDesign;
+    std::unique_ptr<st::dsp::RealFft> fftPart;
     std::vector<float> window, designWork, partWork;
     struct Step { float hz = -1.0f; int slope = -1; juce::uint32 age = 0; std::vector<float> fir; };
     std::array<Step, 2 * kMaxBands + 2> steps;                                  // recent edges

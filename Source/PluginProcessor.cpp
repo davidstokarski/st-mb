@@ -23,6 +23,9 @@ namespace
     /** Silences NaN, infinity and absurd levels (one such sample would stay in the filters for ever). True if it found any. */
     bool silenceBroken (float* d, int n) noexcept
     {
+        int broken = 0;
+        for (int i = 0; i < n; ++i) broken |= (int) ! (std::abs (d[i]) <= kLoudest);
+        if (broken == 0) return false;
         bool found = false;
         for (int i = 0; i < n; ++i)
             if (! (std::abs (d[i]) <= kLoudest)) { d[i] = 0.0f; found = true; }
@@ -128,12 +131,28 @@ EngineSettings StMbProcessor::getEngineSettings() const noexcept
 {
     EngineSettings s;
     for (int b = 0; b < kMaxBands; ++b) s.bands[(size_t) b] = getBandSettings (b);
+    readCommon (s);
+    return s;
+}
+
+void StMbProcessor::updateSettings() noexcept
+{
+    for (int b = 0; b < kMaxBands; ++b)
+    {
+        auto& s = settingsNow.bands[(size_t) b];
+        if (isBandUsed (b) || engine.isBandBusy (b)) s = getBandSettings (b);
+        else s.used = false;
+    }
+    readCommon (settingsNow);
+}
+
+void StMbProcessor::readCommon (EngineSettings& s) const noexcept
+{
     s.inputDb = value (refs.inGain);
     s.outputDb = value (refs.outGain);
     s.mix = value (refs.mix) * 0.01f;
     s.slope = (int) getSlope();
     s.bypass = refs.bypass.getBool();
-    return s;
 }
 
 stmb::Slope StMbProcessor::getSlope() const noexcept { return (Slope) choice (refs.slope, 2); }
@@ -217,9 +236,9 @@ void StMbProcessor::process (juce::AudioBuffer<float>& buffer, bool forceBypass)
             float* sp[2] = { sc.getWritePointer (0, start), sc.getNumChannels() > 1 ? sc.getWritePointer (1, start) : nullptr };
             scChunk.setDataToReferTo (sp, juce::jmin (2, sc.getNumChannels()), n);
         }
-        auto settings = getEngineSettings();
-        settings.bypass = settings.bypass || forceBypass;
-        engine.setSettings (settings);
+        updateSettings();
+        settingsNow.bypass = settingsNow.bypass || forceBypass;
+        engine.setSettings (settingsNow);
         engine.process (chunk, hasSc ? &scChunk : nullptr, n);
 
         // should never happen; if it does, a click is better than silence until the next restart
