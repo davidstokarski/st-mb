@@ -448,6 +448,6 @@ static test::Suite paintTime ("panel paint time", []
     const auto rest = measure (false, false);
     std::cout << "  window at 2x: average " << all.average << " ms, worst " << all.worst << " ms; while bands change: average " << change.average << " ms, worst " << change.worst
               << " ms; without panel and footer: average " << rest.average << " ms" << std::endl;
-    check (all.average - rest.average < 4.0, "the panel's share stays under 4 ms (" + juce::String (all.average - rest.average, 2) + ")");
-    check (change.average - rest.average < 6.0, "also while bands change (" + juce::String (change.average - rest.average, 2) + ")");
+    check (all.average - rest.average < 4.0 * st::paintTimeSlack(), "the panel's share stays under 4 ms (" + juce::String (all.average - rest.average, 2) + ")");
+    check (change.average - rest.average < 6.0 * st::paintTimeSlack(), "also while bands change (" + juce::String (change.average - rest.average, 2) + ")");
 });

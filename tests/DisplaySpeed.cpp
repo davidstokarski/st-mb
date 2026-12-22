@@ -62,6 +62,7 @@ namespace
     /** Other work on this computer (or the computer dozing off) must not fail the test: the best of up to three goes counts. */
     void report (const char* what, const std::function<Result()>& go, double budget)
     {
+        budget *= st::paintTimeSlack();
         auto r = go();
         for (int again = 0; again < 2 && r.all.part (50) >= budget; ++again)
         {

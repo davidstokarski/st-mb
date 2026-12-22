@@ -9,7 +9,16 @@ the same header, presets, A/B, undo, multiview and design language as [ST EQ](ht
 
 ![ST MB](docs/screenshot.png)
 
-There is no release yet: build it from source (below).
+**Download (macOS 11 or later, Apple Silicon + Intel):**
+[ST-MB-macOS.zip](https://github.com/davidstokarski/st-mb/releases/latest/download/ST-MB-macOS.zip).
+Copy `ST MB.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST MB.component` to `~/Library/Audio/Plug-Ins/Components/`.
+The builds are ad-hoc signed. If macOS blocks them, run
+`xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ST MB.vst3" ~/Library/Audio/Plug-Ins/Components/"ST MB.component"`.
+
+**Download (Windows, 64-bit):**
+[ST-MB-Windows.zip](https://github.com/davidstokarski/st-mb/releases/latest/download/ST-MB-Windows.zip).
+On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST MB.vst3` to
+`C:\Program Files\Common Files\VST3\`. The builds aren't code-signed yet: if Windows warns you, choose More info, then Run anyway.
 
 ## Bands
 
@@ -56,13 +65,7 @@ band to turn the knobs to it.
 
 ## Build & test
 
-**ST MB needs the silk style of st-shell, which is on the branch `claude/silk-redesign` until it is merged.** With an
-older checkout CMake stops and says so.
-
 ```bash
-# in a folder next to this repo
-git clone -b claude/silk-redesign https://github.com/davidstokarski/st-shell.git
-
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTMB_BUILD_TESTS=ON && cmake --build build
 ./build/tests/StMbPluginTests_artefacts/Release/StMbPluginTests                          # every test
 ./build/tests/StMbPluginTests_artefacts/Release/StMbPluginTests --snapshot /tmp/stmb     # pictures of the window

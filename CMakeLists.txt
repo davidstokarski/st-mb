@@ -1,26 +1,25 @@
 cmake_minimum_required(VERSION 3.24)
-project(STMB VERSION 0.1.0 LANGUAGES C CXX)
-
+# Before project(): afterwards they would do nothing, and the plug-in would need the macOS of the Mac that built it.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
+project(STMB VERSION 0.1.0 LANGUAGES C CXX)
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ---------------------------------------------------------------------------
 # ST Shell: use a sibling checkout (../st-shell) when present, otherwise fetch
 # it. Override with -DST_SHELL_DIR=/path/to/st-shell.
-# ST MB is drawn in the shell's silk style, which is not on its main branch yet:
-# change the tag below to main once claude/silk-redesign is merged there.
 # ---------------------------------------------------------------------------
 set(ST_SHELL_DIR "" CACHE PATH "Path to a local st-shell checkout")
-set(ST_SHELL_TAG "claude/silk-redesign" CACHE STRING "st-shell git ref to fetch")
+set(ST_SHELL_TAG "main" CACHE STRING "st-shell git ref to fetch")
 
 if(ST_SHELL_DIR STREQUAL "" AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../st-shell/CMakeLists.txt")
     set(ST_SHELL_DIR "${CMAKE_CURRENT_LIST_DIR}/../st-shell")
 endif()
 
 if(NOT ST_SHELL_DIR STREQUAL "" AND NOT EXISTS "${ST_SHELL_DIR}/modules/st_shell/ui/FrostPane.h")
-    message(FATAL_ERROR "The st-shell at ${ST_SHELL_DIR} has no silk style. ST MB needs st-shell's branch "
-                        "claude/silk-redesign (until it is merged): check it out there, or pass -DST_SHELL_DIR=<a checkout of it>.")
+    message(FATAL_ERROR "The st-shell at ${ST_SHELL_DIR} is too old for ST MB: update it to the "
+                        "newest main.")
 endif()
 
 if(NOT ST_SHELL_DIR STREQUAL "")

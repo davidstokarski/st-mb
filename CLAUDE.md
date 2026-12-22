@@ -4,10 +4,6 @@ ST MB is the multiband compressor of the ST family: up to eight bands placed fre
 each compressing or expanding downwards or upwards. Built on the shared module in `../st-shell`
 (https://github.com/davidstokarski/st-shell).
 
-**It needs st-shell's branch `claude/silk-redesign` (the silk style) until that is merged into main.** CMake stops with a
-message on an older shell. After the merge: set `ST_SHELL_TAG` in `CMakeLists.txt` back to `main`, take the branch out of
-`.github/workflows/windows.yml`, and drop this paragraph and the one in the README.
-
 Read the shell docs first:
 
 - `../st-shell/CLAUDE.md`: non-negotiables (design, real-time safety, native menus, verification)
