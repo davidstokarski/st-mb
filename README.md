@@ -20,6 +20,11 @@ The builds are ad-hoc signed. If macOS blocks them, run
 On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST MB.vst3` to
 `C:\Program Files\Common Files\VST3\`. The builds aren't code-signed yet: if Windows warns you, choose More info, then Run anyway.
 
+**Download (Linux, 64-bit):**
+[ST-MB-Linux.tar.gz](https://github.com/davidstokarski/st-mb/releases/latest/download/ST-MB-Linux.tar.gz).
+On Linux (64-bit Intel / AMD, VST3; Ubuntu 22.04, Debian 12, Fedora 36 or newer), extract the archive and run `./install.sh`,
+or copy `ST MB.vst3` to `~/.vst3/`.
+
 ## Bands
 
 A new instance is empty. Click the **+** on the line (or double-click empty space) to add a band. Drag its handle up or
@@ -74,4 +79,4 @@ auval -v aufx Stmb StAu
 
 It uses `../st-shell` if it is checked out next to this repo (or `-DST_SHELL_DIR=<path>`), otherwise it fetches it. On macOS
 the build installs the plug-ins into `~/Library/Audio/Plug-Ins`; `-DST_COPY_AFTER_BUILD=OFF` leaves them in the build
-folder. Windows builds run on GitHub (`.github/workflows/windows.yml`). Release: `scripts/release.sh`.
+folder. Windows and Linux builds run on GitHub (`.github/workflows`). Release: `scripts/release.sh`.
