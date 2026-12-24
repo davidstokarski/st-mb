@@ -12,8 +12,10 @@ the same header, presets, A/B, undo, multiview and design language as [ST EQ](ht
 **Download (macOS 11 or later, Apple Silicon + Intel):**
 [ST-MB-macOS.zip](https://github.com/davidstokarski/st-mb/releases/latest/download/ST-MB-macOS.zip).
 Copy `ST MB.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST MB.component` to `~/Library/Audio/Plug-Ins/Components/`.
+The same folders in `/Library`, for every user of the Mac, work too.
 The builds are ad-hoc signed. If macOS blocks them, run
-`xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ST MB.vst3" ~/Library/Audio/Plug-Ins/Components/"ST MB.component"`.
+`sudo find /Library/Audio/Plug-Ins ~/Library/Audio/Plug-Ins -name "ST MB.*" -exec xattr -dr com.apple.quarantine {} +`.
+It asks for your Mac password, which stays invisible while you type.
 
 **Download (Windows, 64-bit):**
 [ST-MB-Windows.zip](https://github.com/davidstokarski/st-mb/releases/latest/download/ST-MB-Windows.zip).
