@@ -4,80 +4,51 @@
 namespace stmb
 {
 
-/** ST MB's module in the multiview (st::MultiView via StMbProcessor::createStripView): the window's display in small (the
-    gain line, the live gain change of every band in its colour, the output spectrum behind), a bypass switch, and
-    Threshold, Range and Gain of one band. Click a band to turn the knobs to it.
-
-    Other ST plug-ins render it off screen and forward the mouse, so it is knobs and self-handled clicks only. */
-class BandStrip : public juce::Component, private juce::Timer
+/** ST MB's card in the multiview (st::MultiView via StMbProcessor::createStripView): how far each band may go, in its
+    colour, over the frequencies it covers, filled as far as it goes right now; the output spectrum behind. In the open
+    card a band's pill moves its range (up and down) and brings its knobs. */
+class BandStrip : public st::CardView
 {
 public:
     explicit BandStrip (StMbProcessor&);
-    ~BandStrip() override;
-
-    static int widthFor (int height);
 
     /** The band the knobs belong to, or -1 while there are no bands. */
     int getSelectedBand() const noexcept { return selected; }
     void selectBand (int band);
-    /** Threshold, Range, Gain; none while there are no bands. */
-    int getNumKnobs() const noexcept { return (int) knobs.size(); }
-    st::Knob* getKnob (int i) noexcept { return juce::isPositiveAndBelow (i, (int) knobs.size()) ? knobs[(size_t) i].get() : nullptr; }
-    /** Where a frequency is in the small display (to click a band). */
-    juce::Point<float> getPointFor (float hz) const;
-    /** One step of the animation (normally by its own timer). */
-    void tick (double dt);
-
-    void paint (juce::Graphics&) override;
-    void resized() override;
-    void mouseDown (const juce::MouseEvent&) override;
-    void mouseMove (const juce::MouseEvent&) override;
 
 private:
-    static constexpr int numPoints = 120;
-    using Curve = std::array<float, (size_t) numPoints>;
-
-    /** What the picture depends on besides the live levels; it is only redrawn when something differs. */
-    struct Look
+    static constexpr int numPoints = 160;
+    struct Band
     {
-        struct Band
-        {
-            bool used = false, on = true;
-            float low = 0.0f, high = 0.0f, gain = 0.0f, reach = 0.0f;   // reach: range, signed by the mode
-            bool operator== (const Band& o) const noexcept
-            {
-                using juce::exactlyEqual;
-                return used == o.used && on == o.on && exactlyEqual (low, o.low) && exactlyEqual (high, o.high)
-                       && exactlyEqual (gain, o.gain) && exactlyEqual (reach, o.reach);
-            }
-        };
-        std::array<Band, kMaxBands> bands;
+        bool used = false, on = true, up = false;
+        float low = 0.0f, high = 0.0f, gain = 0.0f, range = 0.0f;
         int slope = 0;
-        bool bypassed = false;
-        bool operator== (const Look&) const = default;
+        bool operator== (const Band& o) const noexcept
+        {
+            using juce::exactlyEqual;
+            return used == o.used && on == o.on && up == o.up && slope == o.slope && exactlyEqual (low, o.low) && exactlyEqual (high, o.high)
+                   && exactlyEqual (gain, o.gain) && exactlyEqual (range, o.range);
+        }
     };
 
     StMbProcessor& proc;
-    std::unique_ptr<st::SpectrumAnalyzer> spectrum;
-    std::vector<std::unique_ptr<st::Knob>> knobs;
-    juce::Rectangle<int> viewArea, powerArea, knobArea;
+    st::card::Spectrum spectrum;
+    std::array<Band, kMaxBands> bands;
+    std::array<std::array<float, (size_t) numPoints + 1>, kMaxBands> weights {};   // how much of a band's gain applies along the picture
+    std::array<float, kMaxBands> change {};                                        // eased gain change (dB)
     int selected = -1;
-    Look look;
-    std::array<Curve, kMaxBands> weights {};              // per band: how much of its gain applies along the display
-    std::array<float, kMaxBands> change {}, light {};     // eased: gain change (dB), how bright the band is
 
-    static int knobWidth (int height);
-    static int viewWidth (int height);
-    Look readLook() const;
-    void setLook (const Look&);
-    void rebuildKnobs();
-    void toggleBypass();
-    int bandAt (juce::Point<int>) const;
-    float xOf (int point) const;
-    float yOf (float db) const;
-    /** One colour along x: `rest` where no band is, the bands' colours where they work, fading out at both ends. */
-    juce::ColourGradient coloursAlong (juce::Colour rest, float bandAlpha) const;
-    void timerCallback() override { tick (1.0 / 30.0); }
+    juce::Array<int> usedBands() const;
+    static float zeroY (juce::Rectangle<float> r) { return r.getY() + r.getHeight() * 0.42f; }
+    float pixelsPerDb (juce::Rectangle<float>) const;
+    float centreOf (int band) const;
+    juce::Point<float> getHandleCentre (int band, juce::Rectangle<float>) const;
+    void showModeMenu();
+    void paintPicture (juce::Graphics&, juce::Rectangle<float>, Mode) override;
+    bool advance (double dt) override;
+    Heading getHeading() const override;
+    std::vector<Handle> getHandles (juce::Rectangle<float>) const override;
+    std::vector<KnobSpec> getKnobs() const override;
 };
 
 } // namespace stmb

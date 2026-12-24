@@ -3,319 +3,187 @@
 namespace stmb
 {
 
-namespace
+BandStrip::BandStrip (StMbProcessor& p) : CardView (p), proc (p), spectrum (p.postAnalyzer)
 {
-    constexpr int pad = 12, powerColumn = 30;
-    constexpr float octaves = 9.965784f;   // 20 Hz .. 20 kHz
-    float hzAt (float position) { return limits::freqMin * std::exp2 (octaves * position); }
-    float positionOf (float hz) { return std::log2 (hz / limits::freqMin) / octaves; }
-
-    juce::Path line (const std::vector<juce::Point<float>>& points)
-    {
-        juce::Path p;
-        p.preallocateSpace (3 * (int) points.size() + 8);
-        for (size_t i = 0; i < points.size(); ++i)
-            if (i == 0) p.startNewSubPath (points[i]); else p.lineTo (points[i]);
-        return p;
-    }
-}
-
-BandStrip::BandStrip (StMbProcessor& p) : proc (p)
-{
-    st::SpectrumAnalyzer::Options o;
-    o.fftOrder = 11;
-    o.hopSize = 1024;
-    o.numDisplayPoints = numPoints;
-    o.minHz = limits::freqMin;
-    o.maxHz = limits::freqMax;
-    o.nonConsuming = true;   // never takes samples away from the window's analyser
-    spectrum = std::make_unique<st::SpectrumAnalyzer> (proc.postAnalyzer, o);
-
-    setLook (readLook());
+    advance (0.0);
     selectBand ((int) proc.uiState.getProperty ("selectedBand", -1));   // starts with the band the window shows
-    for (int b = 0; b < kMaxBands; ++b) light[(size_t) b] = b == selected ? 1.0f : 0.0f;
-    startTimerHz (30);
 }
 
-BandStrip::~BandStrip() { stopTimer(); }
-
-int BandStrip::knobWidth (int h) { return juce::jlimit (52, 72, juce::roundToInt ((float) h * 0.42f)); }
-int BandStrip::viewWidth (int h) { return juce::jlimit (180, 400, juce::roundToInt ((float) h * 2.1f)); }
-int BandStrip::widthFor (int h) { return powerColumn + viewWidth (h) + pad + 3 * knobWidth (h) + pad; }
-
-void BandStrip::resized()
+juce::Array<int> BandStrip::usedBands() const
 {
-    auto r = getLocalBounds();
-    powerArea = juce::Rectangle<int> (r.getX() + 4, r.getY() + 4, 20, 20);
-    r.removeFromLeft (powerColumn);
-    r.removeFromRight (pad);
-    const int kw = knobWidth (getHeight());
-    knobArea = r.removeFromRight (3 * kw);
-    r.removeFromRight (pad);
-    viewArea = r.reduced (0, 6);
-
-    const int kh = juce::jmin (knobArea.getHeight() - 8, kw + 18);
-    auto row = knobArea.withSizeKeepingCentre (knobArea.getWidth(), kh);
-    for (auto& k : knobs) k->setBounds (row.removeFromLeft (kw));
-}
-
-float BandStrip::xOf (int i) const { return (float) viewArea.getX() + (float) viewArea.getWidth() * (float) i / (float) (numPoints - 1); }
-
-float BandStrip::yOf (float db) const
-{
-    // 0 dB a third of the way down: room for a boost above, for the gain change and the spectrum below
-    const auto v = viewArea.toFloat();
-    return juce::jlimit (v.getY() + 2.0f, v.getBottom() - 2.0f, v.getY() + v.getHeight() * (0.34f - 0.0225f * db));
-}
-
-juce::Point<float> BandStrip::getPointFor (float hz) const
-{
-    const auto v = viewArea.toFloat();
-    return { v.getX() + v.getWidth() * juce::jlimit (0.0f, 1.0f, positionOf (hz)), v.getCentreY() };
-}
-
-//==============================================================================
-BandStrip::Look BandStrip::readLook() const
-{
-    Look l;
-    for (int i = 0; i < kMaxBands; ++i)
-    {
-        const auto s = proc.getBandSettings (i);
-        const bool up = s.mode == (int) Mode::compressUp || s.mode == (int) Mode::expandUp;
-        auto& b = l.bands[(size_t) i];
-        if (s.used) b = { true, ! s.bypass && ! s.mute, s.lowHz, s.highHz, s.bypass ? 0.0f : s.gainDb, up ? s.rangeDb : -s.rangeDb };
-    }
-    l.slope = (int) proc.getSlope();
-    l.bypassed = proc.getEngineSettings().bypass;
-    return l;
-}
-
-void BandStrip::setLook (const Look& next)
-{
-    for (int b = 0; b < kMaxBands; ++b)
-    {
-        const auto& n = next.bands[(size_t) b];
-        const auto& o = look.bands[(size_t) b];
-        if (! n.used || (o.used && juce::approximatelyEqual (n.low, o.low) && juce::approximatelyEqual (n.high, o.high) && next.slope == look.slope)) continue;
-        for (int i = 0; i < numPoints; ++i)
-            weights[(size_t) b][(size_t) i] = bandWeight (hzAt ((float) i / (float) (numPoints - 1)), n.low, n.high, (Slope) next.slope);
-    }
-    look = next;
+    juce::Array<int> used;
+    for (int b = 0; b < kMaxBands; ++b) if (bands[(size_t) b].used) used.add (b);
+    std::sort (used.begin(), used.end(), [this] (int a, int b) { return bands[(size_t) a].low < bands[(size_t) b].low; });
+    return used;
 }
 
 void BandStrip::selectBand (int band)
 {
-    auto used = [this] (int b) { return juce::isPositiveAndBelow (b, kMaxBands) && look.bands[(size_t) b].used; };
-    if (! used (band))
-    {
-        band = -1;
-        for (int b = kMaxBands; --b >= 0;) if (used (b)) band = b;
-    }
-    if (band == selected) return;
-    selected = band;
-    rebuildKnobs();
-    repaint();
+    const auto used = usedBands();
+    selected = used.contains (band) ? band : used.isEmpty() ? -1 : used[0];
 }
 
-void BandStrip::rebuildKnobs()
+bool BandStrip::advance (double dt)
 {
-    knobs.clear();
-    if (selected < 0) return;
-    const std::pair<const char*, const char*> controls[] = { { "threshold", "Thresh" }, { "range", "Range" }, { "gain", "Gain" } };
-    for (auto& [suffix, label] : controls)
-    {
-        auto k = std::make_unique<st::Knob> (proc.param (ids::band (selected, suffix)), &proc.undoManager, label);
-        k->setSize (st::Knob::Size::small);
-        k->setColour (bandColour (selected));
-        k->setBipolar (juce::String (suffix) == "gain");
-        addAndMakeVisible (*k);
-        knobs.push_back (std::move (k));
-    }
-    resized();
-}
-
-void BandStrip::tick (double dt)
-{
-    const auto next = readLook();
-    bool changed = ! (next == look);
-    if (changed) setLook (next);
-    selectBand (selected);   // the band may be gone, or the first one new
-
-    auto ease = [dt] (float& v, float target, double seconds)
-    {
-        const float before = v;
-        v += (target - v) * (float) (1.0 - std::exp (-dt / seconds));
-        if (std::abs (target - v) < 0.01f) v = target;
-        return std::abs (v - before) > 0.0f;
-    };
+    bool changed = false;
     for (int b = 0; b < kMaxBands; ++b)
     {
         const auto i = (size_t) b;
-        float target = look.bands[i].used && ! look.bypassed ? proc.getEngine().meters[i].gainChangeDb.load() : 0.0f;
-        if (! std::isfinite (target)) target = 0.0f;
-        changed |= ease (change[i], target, std::abs (target) > std::abs (change[i]) ? 0.02 : 0.12);   // quick to show, slow to let go
-        changed |= ease (light[i], b == selected ? 1.0f : 0.0f, 0.08);
-    }
-    changed |= spectrum->update (dt);
-    if (changed) repaint (viewArea.expanded (2).getUnion (powerArea));
-}
-
-//==============================================================================
-juce::ColourGradient BandStrip::coloursAlong (juce::Colour rest, float bandAlpha) const
-{
-    const auto v = viewArea.toFloat();
-    juce::ColourGradient g (rest.withAlpha (0.0f), v.getX(), 0.0f, rest.withAlpha (0.0f), v.getRight(), 0.0f, false);
-    for (int i = 1; i < numPoints - 1; ++i)
-    {
-        float red = 0.0f, green = 0.0f, blue = 0.0f, alpha = 0.0f, sum = 0.0f;
-        for (int b = 0; b < kMaxBands; ++b)
+        const auto s = proc.getBandSettings (b);
+        Band next;
+        if (s.used) next = { true, ! s.bypass && ! s.mute, s.mode == (int) stmb::Mode::compressUp || s.mode == (int) stmb::Mode::expandUp, s.lowHz, s.highHz, s.gainDb, s.rangeDb, (int) proc.getSlope() };
+        if (! (next == bands[i]))
         {
-            const auto& band = look.bands[(size_t) b];
-            const float w = band.used ? weights[(size_t) b][(size_t) i] : 0.0f;
-            if (w < 0.004f) continue;
-            const auto c = bandColour (b);
-            const float a = bandAlpha * (band.on && ! look.bypassed ? 0.66f + 0.34f * light[(size_t) b] : 0.3f);
-            red += w * c.getFloatRed();  green += w * c.getFloatGreen();  blue += w * c.getFloatBlue();  alpha += w * a;  sum += w;
+            if (next.used)
+                for (int k = 0; k <= numPoints; ++k)
+                    weights[i][(size_t) k] = bandWeight (st::card::hzAt ((float) k / (float) numPoints), next.low, next.high, (Slope) next.slope);
+            bands[i] = next;
+            changed = true;
         }
-        auto c = rest;
-        if (sum > 0.0f)
-            c = rest.interpolatedWith (juce::Colour::fromFloatRGBA (red / sum, green / sum, blue / sum, alpha / sum), juce::jmin (1.0f, sum));
-        const float along = (float) i / (float) (numPoints - 1), ends = juce::jmin (1.0f, 16.0f * juce::jmin (along, 1.0f - along));
-        g.addColour (along, c.withMultipliedAlpha (ends));
+        float target = next.used && next.on ? proc.getEngine().meters[i].gainChangeDb.load() : 0.0f;
+        if (! std::isfinite (target)) target = 0.0f;
+        const float before = change[i];
+        change[i] += (target - change[i]) * (float) (1.0 - std::exp (-dt / (std::abs (target) > std::abs (change[i]) ? 0.02 : 0.12)));   // quick to show, slow to let go
+        if (std::abs (target - change[i]) < 0.01f) change[i] = target;
+        changed = changed || std::abs (change[i] - before) > 0.0f;
     }
-    return g;
+    if (! isDragging()) selectBand (selected);     // the band may be gone, or the first one new
+    return (getMode() != st::CardView::Mode::small && spectrum.update (dt)) || changed;
 }
 
-void BandStrip::paint (juce::Graphics& g)
+float BandStrip::pixelsPerDb (juce::Rectangle<float> r) const { return 0.4f * r.getHeight() / 12.0f; }
+
+float BandStrip::centreOf (int b) const
+{
+    const auto& s = bands[(size_t) b];
+    return 0.5f * (juce::jmax (0.0f, st::card::positionOf (s.low)) + juce::jmin (1.0f, st::card::positionOf (s.high)));
+}
+
+void BandStrip::paintPicture (juce::Graphics& g, juce::Rectangle<float> r, st::CardView::Mode mode)
 {
     const auto& t = st::Theme::get();
-    g.setColour (t.bg1);
-    g.fillRect (getLocalBounds());
-    st::icons::draw (g, st::icons::Icon::power, powerArea.toFloat().reduced (3.0f), look.bypassed ? t.warning : t.silkInkQuiet, 1.4f);
-
-    const auto v = viewArea.toFloat();
-    std::vector<juce::Point<float>> points ((size_t) numPoints);
-    const float unit = juce::jlimit (0.8f, 1.2f, v.getHeight() / 115.0f);
-
-    // the output spectrum, in the colours of the bands it lies in, sinking into the ground
+    const bool small = mode == st::CardView::Mode::small, open = mode == st::CardView::Mode::open;
+    const float z = zeroY (r), scale = pixelsPerDb (r), top = r.getY() + (small ? 26.0f : 6.0f), bottom = r.getBottom() - (small ? 3.0f : 5.0f);
+    if (! small)
     {
-        const auto& level = spectrum->getLevelsDb();
-        const float top = v.getY() + v.getHeight() * 0.42f, depth = v.getBottom() - top;
-        for (int i = 0; i < numPoints; ++i)
-        {
-            const float db = i < (int) level.size() ? level[(size_t) i] : -120.0f;
-            points[(size_t) i] = { xOf (i), top + depth * juce::jlimit (0.0f, 1.0f, (db + 12.0f) / -78.0f) };
-        }
-        auto body = line (points);
-        g.setGradientFill (coloursAlong (t.spectrum.withAlpha (0.22f), 0.5f));
-        g.strokePath (body, juce::PathStrokeType (unit));
-        body.lineTo (v.getBottomRight());
-        body.lineTo (v.getBottomLeft());
-        body.closeSubPath();
-        g.setGradientFill (coloursAlong (t.spectrum.withAlpha (0.09f), 0.26f));
-        g.fillPath (body);
-        g.setGradientFill (juce::ColourGradient (t.bg1.withAlpha (0.0f), 0.0f, top + depth * 0.35f, t.bg1, 0.0f, v.getBottom(), false));
-        g.fillRect (v.withTop (top + depth * 0.35f).expanded (1.0f, 1.0f));
+        st::card::grid (g, r, false);
+        g.setColour (t.spectrum.withAlpha (0.1f));
+        g.fillPath (st::card::filled (spectrum.line (r.withTrimmedTop (r.getHeight() * 0.5f)), r.getBottom()));
     }
 
-    // the gain line, and the live gain change as threads between it and where the level is now
-    Curve still {}, moved {};
-    bool any = false;
-    for (int b = 0; b < kMaxBands; ++b)
-        if (const auto& band = look.bands[(size_t) b]; band.used)
+    const auto used = usedBands();
+    for (int b : used)
+    {
+        const auto i = (size_t) b;
+        const auto& s = bands[i];
+        const auto colour = bandColour (b).withMultipliedAlpha (s.on ? 1.0f : 0.35f);
+        auto shape = [&] (float db)
         {
-            any = true;
-            for (size_t i = 0; i < (size_t) numPoints; ++i)
+            return st::card::line (numPoints, [&] (float x)
             {
-                still[i] += band.gain * weights[(size_t) b][i];
-                moved[i] += change[(size_t) b] * weights[(size_t) b][i];
-            }
-        }
-    auto curve = [&] (float amount)
-    {
-        for (int i = 0; i < numPoints; ++i) points[(size_t) i] = { xOf (i), yOf (still[(size_t) i] + amount * moved[(size_t) i]) };
-        return line (points);
-    };
-    const auto neutral = t.silkMark.withAlpha (0.75f), none = t.silkMark.withAlpha (0.0f);
-    const auto gainLine = curve (0.0f);
-    if (any)
-    {
-        auto area = curve (1.0f);
-        g.setGradientFill (coloursAlong (none, 0.85f));
-        g.strokePath (area, juce::PathStrokeType (unit, juce::PathStrokeType::curved));
-        for (int i = numPoints; --i >= 0;) area.lineTo (xOf (i), yOf (still[(size_t) i]));
-        area.closeSubPath();
-        g.setGradientFill (coloursAlong (none, 0.22f));
-        g.fillPath (area);
-        g.setGradientFill (coloursAlong (none, 0.3f));
-        for (float amount : { 0.25f, 0.5f, 0.75f }) g.strokePath (curve (amount), juce::PathStrokeType (0.7f * unit));
-    }
-    if (selected >= 0 && look.bands[(size_t) selected].on && ! look.bypassed)
-    {
-        // how far the selected band may go
-        const auto& w = weights[(size_t) selected];
-        juce::Path reach, dots;
-        bool open = false;
-        for (int i = 0; i < numPoints; ++i)
+                const float weight = weights[i][(size_t) juce::roundToInt (x * (float) numPoints)];
+                return juce::Point<float> (r.getX() + x * r.getWidth(), juce::jlimit (top, bottom, z - db * weight * scale));
+            });
+        };
+        const float reach = s.up ? s.range : -s.range;
+        for (float part : { 1.0f, 0.66f, 0.33f })
         {
-            if (w[(size_t) i] < 0.02f) { open = false; continue; }
-            const juce::Point<float> p (xOf (i), yOf (still[(size_t) i] + look.bands[(size_t) selected].reach * w[(size_t) i]));
-            if (open) reach.lineTo (p); else reach.startNewSubPath (p);
-            open = true;
+            const auto edge = shape (reach * part);
+            g.setColour (colour.withMultipliedAlpha (0.09f));
+            g.fillPath (st::card::filled (edge, z));
+            if (part < 1.0f && small) continue;
+            g.setColour (colour.withMultipliedAlpha (part < 1.0f ? 0.22f : 0.75f));
+            // only where the band is, so its line doesn't run along the zero line
+            const juce::Graphics::ScopedSaveState state (g);
+            const auto body = edge.getBounds();
+            g.reduceClipRegion ((reach > 0.0f ? body.withBottom (z - 0.8f) : body.withTop (z + 0.8f)).expanded (0.0f, 2.0f).withTrimmedTop (reach > 0.0f ? 0.0f : 2.0f).withTrimmedBottom (reach > 0.0f ? 2.0f : 0.0f).getSmallestIntegerContainer());
+            g.strokePath (edge, juce::PathStrokeType (part < 1.0f ? 1.0f : 1.8f));
         }
-        const float dashes[] = { 1.2f, 3.2f };
-        if (! reach.isEmpty())
+        if (std::abs (change[i]) > 0.05f)
         {
-            juce::PathStrokeType (0.9f * unit, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createDashedStroke (dots, reach, dashes, 2);
-            const auto dotted = bandColour (selected).withAlpha (0.5f), gone = dotted.withAlpha (0.0f);
-            juce::ColourGradient ends (gone, v.getX(), 0.0f, gone, v.getRight(), 0.0f, false);   // an open band reaches the ends
-            ends.addColour (0.06, dotted);
-            ends.addColour (0.94, dotted);
-            g.setGradientFill (ends);
-            g.fillPath (dots);
+            g.setColour (colour.withMultipliedAlpha (0.5f));
+            g.fillPath (st::card::filled (shape (change[i]), z));
         }
     }
-    g.setGradientFill (coloursAlong (neutral, 1.0f));
-    g.strokePath (gainLine, juce::PathStrokeType (1.5f * unit, juce::PathStrokeType::curved));
+    st::paint::fadedLine (g, { r.getX(), z }, { r.getRight(), z }, t.curve.withAlpha (0.55f), 1.3f, 0.08f);
+    if (small) return;
 
-    if (! any)
+    for (int k = 0; k < used.size(); ++k)
     {
-        g.setFont (st::fonts::medium (12.0f));
-        g.setColour (t.textFaint);
-        g.drawText ("No bands", knobArea, juce::Justification::centred, false);
+        const int b = used[k];
+        const auto& s = bands[(size_t) b];
+        const float x = r.getX() + centreOf (b) * r.getWidth(), reach = s.up ? s.range : -s.range;
+        const float width = (juce::jmin (1.0f, st::card::positionOf (s.high)) - juce::jmax (0.0f, st::card::positionOf (s.low))) * r.getWidth();
+        if (open || width > 28.0f)
+        {
+            const auto at = getHandleCentre (b, r);
+            st::card::pill (g, open ? at : juce::Point<float> (x, z), bandColour (b).withMultipliedAlpha (s.on ? 1.0f : 0.45f), open && b == selected, open, open && activeHandle() == k);
+        }
+        if (width > 34.0f && r.getWidth() > 170.0f)
+        {
+            const float live = change[(size_t) b], y = open ? z - 7.0f : juce::jlimit (z - 12.0f, bottom, z - reach * scale + (s.up ? -6.0f : 16.0f));
+            if (open ? std::abs (live) > 0.05f : true)
+                st::card::text (g, st::card::signedText (open ? live : reach), x, y, 12.0f, t.text, juce::Justification::horizontallyCentred);
+        }
     }
+    if (used.isEmpty()) st::card::text (g, "No bands", r.getCentreX(), r.getBottom() - 12.0f, 12.0f, t.textFaint, juce::Justification::horizontallyCentred);
 }
 
-//==============================================================================
-int BandStrip::bandAt (juce::Point<int> p) const
+juce::Point<float> BandStrip::getHandleCentre (int b, juce::Rectangle<float> r) const
 {
-    if (! viewArea.contains (p)) return -1;
-    const float hz = hzAt ((float) (p.x - viewArea.getX()) / (float) juce::jmax (1, viewArea.getWidth()));
-    for (int b = 0; b < kMaxBands; ++b)
-        if (const auto& band = look.bands[(size_t) b]; band.used && hz >= band.low && hz <= band.high) return b;
-    return -1;
+    const auto& s = bands[(size_t) b];
+    const float range = proc.param (ids::band (b, "range")).convertFrom0to1 (proc.param (ids::band (b, "range")).getValue());
+    return { r.getX() + centreOf (b) * r.getWidth(), juce::jlimit (r.getY() + 9.0f, r.getBottom() - 9.0f, zeroY (r) - (s.up ? range : -range) * pixelsPerDb (r)) };
 }
 
-void BandStrip::mouseMove (const juce::MouseEvent& e)
+std::vector<st::CardView::Handle> BandStrip::getHandles (juce::Rectangle<float> r) const
 {
-    const bool clickable = powerArea.expanded (2).contains (e.getPosition()) || bandAt (e.getPosition()) >= 0;
-    setMouseCursor (clickable ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    std::vector<Handle> handles;
+    for (int b : usedBands())
+    {
+        Handle h;
+        h.area = juce::Rectangle<float> (42.0f, 22.0f).withCentre (getHandleCentre (b, r));
+        h.name = "Band " + juce::String (b + 1) + " Range";
+        h.y = &proc.param (ids::band (b, "range"));
+        h.yValue = [z = zeroY (r), scale = pixelsPerDb (r), up = bands[(size_t) b].up] (float y) { return juce::jmax (0.0f, (up ? z - y : y - z) / scale); };
+        h.press = [this, b] { const_cast<BandStrip*> (this)->selected = b; };
+        handles.push_back (std::move (h));
+    }
+    return handles;
 }
 
-void BandStrip::mouseDown (const juce::MouseEvent& e)
+st::CardView::Heading BandStrip::getHeading() const
 {
-    if (powerArea.expanded (2).contains (e.getPosition())) toggleBypass();
-    else if (const int band = bandAt (e.getPosition()); band >= 0) selectBand (band);
+    if (selected < 0) return { "No Bands", {}, st::Theme::get().accent, {} };
+    const auto used = usedBands();
+    return { getModeNames()[proc.getBandSettings (selected).mode], "Band " + juce::String (used.indexOf (selected) + 1) + " of " + juce::String (used.size()), bandColour (selected),
+             [self = const_cast<BandStrip*> (this)] { self->showModeMenu(); } };
 }
 
-void BandStrip::toggleBypass()
+std::vector<st::CardView::KnobSpec> BandStrip::getKnobs() const
 {
-    auto& p = proc.param (ids::bypass);
-    proc.undoManager.beginNewTransaction ("Bypass");
-    p.beginChangeGesture();
-    p.setValueNotifyingHost (p.getValue() > 0.5f ? 0.0f : 1.0f);
-    p.endChangeGesture();
-    tick (0.0);
+    if (selected < 0) return { { &proc.param (ids::mix), "Mix" }, { &proc.param (ids::outputGain), "Output", {}, true } };
+    auto band = [this] (const char* suffix) { return &proc.param (ids::band (selected, suffix)); };
+    auto db = [] (float v) { return st::card::signedText (v); };
+    return { { band ("threshold"), "Threshold", {}, false, db }, { band ("range"), "Range", {}, false, [] (float v) { return juce::String (v, 1) + " dB"; } }, { band ("attack"), "Attack" },
+             { band ("release"), "Release" }, { band ("ratio"), "Ratio" }, { band ("gain"), "Gain", {}, true, db } };
+}
+
+void BandStrip::showModeMenu()
+{
+    if (selected < 0) return;
+    juce::PopupMenu m;
+    const auto names = getModeNames();
+    const int now = proc.getBandSettings (selected).mode;
+    for (int i = 0; i < names.size(); ++i)
+        m.addItem (juce::PopupMenu::Item (names[i]).setTicked (i == now).setAction ([safe = juce::Component::SafePointer<BandStrip> (this), band = selected, i]
+        {
+            if (safe == nullptr) return;
+            safe->proc.undoManager.beginNewTransaction ("Mode");
+            safe->setValue (safe->proc.param (ids::band (band, "mode")), (float) i);
+            safe->tick (0.0);
+        }));
+    st::showMenu (m, this, {}, true);
 }
 
 } // namespace stmb

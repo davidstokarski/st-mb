@@ -275,7 +275,12 @@ void StMbProcessor::repairParameters()
 
 //==============================================================================
 std::unique_ptr<juce::Component> StMbProcessor::createStripView() { return std::make_unique<stmb::BandStrip> (*this); }
-int StMbProcessor::getStripWidth (int height) const { return stmb::BandStrip::widthFor (height); }
+int StMbProcessor::getStripWidth (int height) const { return st::CardView::widthFor (height, 1.15f, 6); }
+
+st::InstanceRegistry::Card StMbProcessor::getCard() const
+{
+    return { "MB", "M1.5 9C3 9 3 5 5.2 5S7.6 9 9 9S10.8 13.5 13 13.5S15 9 16.5 9M1.5 9H16.5", "multiband compressor dynamics" };
+}
 
 juce::AudioProcessorEditor* StMbProcessor::createEditor() { return new StMbEditor (*this); }
 

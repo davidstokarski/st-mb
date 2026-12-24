@@ -30,6 +30,7 @@ public:
     /** ST MB's module in the multiview (st::MultiView). */
     std::unique_ptr<juce::Component> createStripView() override;
     int getStripWidth (int height) const override;
+    st::InstanceRegistry::Card getCard() const override;
 
     stmb::Engine& getEngine() noexcept { return engine; }
     const stmb::Engine& getEngine() const noexcept { return engine; }

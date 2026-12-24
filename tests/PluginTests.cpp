@@ -3,6 +3,7 @@
 #include "Harness.h"
 #include "FrozenParameters.h"
 #include <ui/Strip.h>
+#include <st_shell/testing/st_cards.h>
 #include <st_shell/testing/st_gestures.h>
 #include <atomic>
 #include <thread>
@@ -1086,40 +1087,28 @@ static test::Suite stripSuite ("processor: multiview module", []
         check (mv.getNumRows() == 2, "one row per track");
         auto* empty = dynamic_cast<BandStrip*> (mv.getModuleComponent (p->getInstanceUid()));
         auto* s = dynamic_cast<BandStrip*> (mv.getModuleComponent (other->getInstanceUid()));
-        check (empty != nullptr && empty->getSelectedBand() == -1 && empty->getNumKnobs() == 0, "an empty instance shows no knobs");
-        check (s != nullptr && s->getSelectedBand() == 1 && s->getNumKnobs() == 3, "three knobs of the band selected in the window");
-        if (s == nullptr || empty == nullptr) return;
-
-        st::testing::click (*s, s->getPointFor (8000.0f));
-        check (s->getSelectedBand() == 3 && &s->getKnob (0)->getParameter() == &other->param ("b4_threshold"), "a click on a band brings its knobs");
-        st::testing::click (*s, s->getPointFor (1700.0f));
-        check (s->getSelectedBand() == 3, "a click beside the bands changes nothing");
-        for (int i = 0; i < 3; ++i)
+        if (s == nullptr || empty == nullptr) { check (false, "both have a card"); return; }
+        check (empty->getSelectedBand() == -1, "an empty instance has no band to show");
+        mv.openCard (other->getInstanceUid(), false);
+        check (s->getSelectedBand() == 1 && s->getNumKnobs() == 6, "opened: six knobs of the band selected in the window");
+        auto pillOf = [s] (int band)
         {
-            auto* k = s->getKnob (i);
-            auto& prm = k->getParameter();
-            const float before = prm.getValue();
-            const auto c = k->getLocalBounds().getCentre().toFloat();
-            k->mouseDown (st::testing::mouseEvent (*k, c));
-            const auto now = juce::Time::getCurrentTime();
-            for (int d = 1; d <= 10; ++d)
-                k->mouseDrag ({ juce::Desktop::getInstance().getMainMouseSource(), c.translated (0.0f, -4.0f * (float) d), juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
-                                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, k, k, now, c, now, 1, true });
-            k->mouseUp (st::testing::mouseEvent (*k, c.translated (0.0f, -40.0f)));
-            check (prm.getValue() > before + 0.05f, prm.getName (40) + " follows its knob");
-            st::testing::checkGesturesAt (*k, c, prm, [] (bool ok, const juce::String& what) { check (ok, "module: " + what); });
-        }
-        // the switch, and bands that come and go elsewhere
-        st::testing::click (*s, { 14.0f, 14.0f });
-        check (raw (*other, ids::bypass) > 0.5f, "the switch bypasses that instance");
-        st::testing::click (*s, { 14.0f, 14.0f });
-        check (raw (*other, ids::bypass) < 0.5f, "and switches it on again");
+            for (auto& h : s->getHandlesNow()) if (h.name.startsWith ("Band " + juce::String (band + 1) + " ")) return h.area.getCentre();
+            return juce::Point<float>();
+        };
+        st::testing::click (*s, pillOf (3));
+        check (s->getSelectedBand() == 3 && &s->getKnob (0)->getParameter() == &other->param ("b4_threshold"), "a click on a band's pill brings its knobs");
+        st::testing::checkCard (*other, [] (bool ok, const juce::String& what) { check (ok, what); });
+        for (int i = 0; i < 6; ++i)
+            st::testing::checkGesturesAt (*s->getKnob (i), s->getKnob (i)->getLocalBounds().getCentre().toFloat(), s->getKnob (i)->getParameter(), [] (bool ok, const juce::String& what) { check (ok, "module: " + what); });
+        st::testing::click (*s, pillOf (3));
+        // bands that come and go elsewhere
         setBand (*other, 3, "used", 0.0f);
         s->tick (0.03);
-        check (s->getSelectedBand() == 0 && s->getNumKnobs() == 3, "the band is removed: the first one is shown");
+        check (s->getSelectedBand() == 0 && s->getNumKnobs() == 6, "the band is removed: the first one is shown");
         setBand (*p, 2, "used", 1.0f);
         empty->tick (0.03);
-        check (empty->getSelectedBand() == 2 && empty->getNumKnobs() == 3, "the first band of an empty instance is shown at once");
+        check (empty->getSelectedBand() == 2, "the first band of an empty instance is shown at once");
 
         juce::Image img (juce::Image::ARGB, 1040, 690, true);
         juce::Graphics g (img);
@@ -1133,9 +1122,9 @@ static test::Suite stripSuite ("processor: multiview module", []
     // what it costs: a frame of one module at 2x
     test::designState (*p);
     auto view = p->createStripView();
-    view->setSize (p->getStripWidth (128), 128);
+    view->setSize (p->getStripWidth (148), 148);
     auto* s = dynamic_cast<BandStrip*> (view.get());
-    juce::Image img (juce::Image::ARGB, view->getWidth() * 2, 256, true);
+    juce::Image img (juce::Image::ARGB, view->getWidth() * 2, 296, true);
     Sound sound;
     double ms = 0.0;
     for (int i = 0; i < 60; ++i)
@@ -1162,7 +1151,7 @@ struct StripSheet : juce::Component
     explicit StripSheet (StMbProcessor& p)
     {
         int y = 10, w = 0;
-        for (int h : { 72, 128, 238 })
+        for (int h : { 56, 116, 148 })
         {
             auto s = p.createStripView();
             const int sw = p.getStripWidth (h);
