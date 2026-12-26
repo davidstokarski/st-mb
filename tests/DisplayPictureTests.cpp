@@ -226,6 +226,7 @@ static test::Suite kept ("display kept pictures", []
     };
     auto step = [&] (const juce::String& what, const std::function<void()>& change)
     {
+        for (int i = 0; i < 3; ++i) paint (2.0f);                   // pictures of how it was: these must not survive
         change();
         run (5, true);
         st::pumpMessages (0.05);                                    // the controls hear of a new value by message
@@ -242,6 +243,12 @@ static test::Suite kept ("display kept pictures", []
     step ("a band selected", [&] { e.selectBand (1); });
     step ("its gain", [&] { test::setBand (p, 1, "gain", 7.0f); });
     step ("its threshold", [&] { test::setBand (p, 1, "threshold", -41.0f); });
+    auto* dial = e.getPanel().getDial();
+    const auto onDial = st::testing::mouseEvent (*dial, dial->getLocalBounds().getCentre().toFloat());
+    step ("the dial held", [&] { dial->mouseDown (onDial); });
+    step ("and let go", [&] { dial->mouseUp (onDial); });
+    step ("typing a threshold", [&] { dial->showTextEntry(); });
+    step ("and done", [&] { if (auto* field = st::testing::openField (*dial)) field->onReturnKey(); });
     step ("its range and mode", [&] { test::setBand (p, 1, "range", 20.0f); test::setBand (p, 1, "mode", 2.0f); });
     step ("another band", [&] { e.selectBand (2); });
     step ("a band moved", [&] { test::setBand (p, 0, "low", 30.0f); test::setBand (p, 0, "high", 70.0f); });
