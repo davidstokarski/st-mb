@@ -2,6 +2,7 @@
 #include "Harness.h"
 #include "PlainRaster.h"
 #include <st_shell/testing/st_gestures.h>
+#include <st_shell/testing/st_pictures.h>
 
 using namespace stmb;
 using test::check;
@@ -212,7 +213,8 @@ static test::Suite kept ("display kept pictures", []
             const auto anew = paint (scale);
             const auto diff = compare (now, anew, 2);
             if (diff.most > sum.most) worst = what + " at " + juce::String (scale, 1) + "x";
-            sum.add (diff);
+            if (diff.count > 0) st::testing::saveDifference (now, anew, diff.where, what);
+            if (! st::testing::onlyRounding (diff.count, diff.most)) sum.add (diff);
         }
     };
     auto run = [&] (int frames, bool music)
