@@ -214,7 +214,7 @@ static test::Suite kept ("display kept pictures", []
             const auto diff = compare (now, anew, 2);
             if (diff.most > sum.most) worst = what + " at " + juce::String (scale, 1) + "x";
             if (diff.count > 0) st::testing::saveDifference (now, anew, diff.where, what);
-            if (! st::testing::onlyRounding (diff.count, diff.most)) sum.add (diff);
+            if (! st::testing::onlyRounding (diff.count, now, anew)) sum.add (diff);
         }
     };
     auto run = [&] (int frames, bool music)
