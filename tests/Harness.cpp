@@ -1,4 +1,5 @@
 #include "Harness.h"
+#include <st_shell/testing/st_load.h>
 #if JUCE_MAC
  #include <filesystem>
  #include <unistd.h>
@@ -192,6 +193,11 @@ static int run (int argc, char** argv)
     }
 
     juce::ScopedJuceInitialiser_GUI gui;
+    if (args.contains ("--load"))       // processor time while it plays, as a DAW's meter shows it (options: st_load.h)
+    {
+        StMbProcessor p;
+        return st::runLoadTool (p, args, { { "panel", [&p] { test::designState (p); p.uiState.setProperty ("selectedBand", 1, nullptr); } } });     // four bands at work, one of them open
+    }
     const auto only = juce::StringArray::fromTokens (value ("--only"), ",", "");
     int ran = 0;
     for (auto& s : suites())

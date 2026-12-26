@@ -147,12 +147,12 @@ void ThresholdDial::tick (double dt)
     sinceText += dt;
     if (sinceText < 1.0 / 12.0) return;
     const bool up = turnsUp (juce::roundToInt (proc.apvts.getRawParameterValue (ids::band (band, "mode"))->load()));
-    const auto number = juce::String (std::abs (live), 1);
-    const auto text = up ? "Gain " + juce::String (number == "0.0" ? "" : "+") + number : "GR " + number;
+    const auto amount = juce::String (std::abs (live), 1);
+    const auto text = up ? "Gain " + juce::String (amount == "0.0" ? "" : "+") + amount : "GR " + amount;
     if (text == liveText) return;
     sinceText = 0.0;
     liveText = text;
-    repaint (juce::Rectangle<int> (80, 20).withCentre ({ size / 2, juce::roundToInt (centreY + 47.0f) }));
+    repaint (liveTextArea());
 }
 
 void ThresholdDial::renderBase (float scale)
@@ -183,11 +183,33 @@ void ThresholdDial::renderBase (float scale)
 void ThresholdDial::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const float scale = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-    if (base.isNull() || std::abs (scale - baseScale) > 0.01f) renderBase (scale);
-    g.drawImage (base, getLocalBounds().toFloat());
-
     const auto c = middle();
+    const bool typing = getNumChildComponents() != 0, showsValue = isShowingValue();
+    face.draw (g, *this, getLocalBounds(), { shown, showsValue, typing, ink.colour.getARGB() }, [&] (juce::Graphics& p)
+    {
+        const float scale = juce::jmax (1.0f, p.getInternalContext().getPhysicalPixelScaleFactor());
+        if (base.isNull() || std::abs (scale - baseScale) > 0.01f) renderBase (scale);
+        p.drawImage (base, getLocalBounds().toFloat());
+        if (showsValue)
+        {
+            p.setColour (juce::Colours::white.withAlpha (0.03f));
+            p.fillEllipse (juce::Rectangle<float> (98.0f, 98.0f).withCentre (c));
+        }
+        const float angle = style::knobAngle (shown);
+        p.setColour (ink.colour);
+        style::strokeArc (p, c, 42.66f, -style::knobTravel, angle, 3.27f);
+        juce::Path mark;
+        style::addRadial (mark, c, angle, 39.2f, 46.6f);
+        p.setColour (t.silkMark);
+        p.strokePath (mark, roundStroke (2.08f));
+        if (typing) return;
+        p.setColour (t.text);
+        style::textOn (p, getParameter().getText (shown, 32).upToFirstOccurrenceOf (" ", false, false), st::fonts::semibold (26.4f), c.x, c.y + 4.5f);
+        p.setColour (t.textDim);
+        style::textOn (p, "dB", st::fonts::medium (10.8f), c.x, c.y + 18.9f);
+    });
+
+    // the live part: the lit ticks around the face, and the number
     if (const int whole = juce::jmin (numTicks, (int) lit); lit > 0.0f)
     {
         juce::Path on, next;
@@ -202,28 +224,11 @@ void ThresholdDial::paint (juce::Graphics& g)
         }
     }
 
-    if (isShowingValue())
+    number.draw (g, *this, liveTextArea(), { liveText, ink.colour.getARGB() }, [&] (juce::Graphics& p)
     {
-        g.setColour (juce::Colours::white.withAlpha (0.03f));
-        g.fillEllipse (juce::Rectangle<float> (98.0f, 98.0f).withCentre (c));
-    }
-    const float angle = style::knobAngle (shown);
-    g.setColour (ink.colour);
-    style::strokeArc (g, c, 42.66f, -style::knobTravel, angle, 3.27f);
-    juce::Path mark;
-    style::addRadial (mark, c, angle, 39.2f, 46.6f);
-    g.setColour (t.silkMark);
-    g.strokePath (mark, roundStroke (2.08f));
-
-    if (getNumChildComponents() == 0)   // not while a value is being typed
-    {
-        g.setColour (t.text);
-        style::textOn (g, getParameter().getText (shown, 32).upToFirstOccurrenceOf (" ", false, false), st::fonts::semibold (26.4f), c.x, c.y + 4.5f);
-        g.setColour (t.textDim);
-        style::textOn (g, "dB", st::fonts::medium (10.8f), c.x, c.y + 18.9f);
-    }
-    g.setColour (ink.colour);
-    style::textOn (g, liveText, st::fonts::semibold (11.6f), c.x, c.y + 51.2f);
+        p.setColour (ink.colour);
+        style::textOn (p, liveText, st::fonts::semibold (11.6f), c.x, c.y + 51.2f);
+    });
 }
 
 //==============================================================================
@@ -236,7 +241,9 @@ void PanelMenu::place (juce::Rectangle<float> r, float w)
     narrowest = r.getWidth();
     widest = juce::jmax (w, narrowest);
     if (width.current <= 0.0f) width.snap (narrowest);
-    face = placeFace (*this, r.withWidth (widest)).withWidth (juce::jlimit (narrowest, widest, width.current));
+    const auto now = placeFace (*this, r.withWidth (widest)).withWidth (juce::jlimit (narrowest, widest, width.current));
+    if (now != face) repaint();      // it can move by less than a pixel, which leaves the component where it is
+    face = now;
 }
 
 float PanelMenu::neededWidth() const

@@ -6,6 +6,7 @@ using namespace stmb;
 namespace
 {
     const juce::Identifier selectedId ("selectedBand"), analyzerId ("analyzerMode");
+    constexpr int glassReach = 20;        // so far beside the glass its blur still takes colours from
 }
 
 StMbEditor::StMbEditor (StMbProcessor& p)
@@ -25,6 +26,7 @@ StMbEditor::StMbEditor (StMbProcessor& p)
     for (juce::Component* c : { (juce::Component*) &display, (juce::Component*) &glass, (juce::Component*) &panel, (juce::Component*) &footer })
         content.addAndMakeVisible (c);
     glass.setBehindPainter ([this] (juce::Graphics& g) { display.paintScene (g); });   // without texts, pills and grips
+    glass.setBackdropStandsStill (true);
     glass.setRadius (BandPanel::glassRadius);
     glass.setBufferedToImage (true);          // blurred again only when refreshGlass says so
     footer.setBufferedToImage (true);
@@ -113,21 +115,22 @@ void StMbEditor::placePanel()
         placedSlide = slide;
         panel.setBounds (BandPanel::getWindowBounds().translated (0, slide));
         glass.setGlassBounds (BandPanel::getGlassBounds().translated (0, slide));
+        display.setPartBehindGlass (glass.getGlassBounds().translated (0, -displayY).expanded (glassReach).toFloat());
     }
 }
 
 void StMbEditor::refreshGlass (double dt)
 {
-    // The blur follows the moving display 20 times a second while there is sound, a drag or a glide. At rest it only
-    // looks twice a second whether something has changed below.
+    // The blur follows the moving display 20 times a second, and only when something has moved behind the glass.
     if (! glass.isVisible()) return;
     glassAge += dt;
-    const auto audio = proc.postAnalyzer.getHistoryPosition();
-    const bool busy = audio != glassAudio || panel.isMoving() || juce::Desktop::getInstance().getMainMouseSource().isDragging();
-    if (glassAge < (busy ? 0.05 : 0.5)) return;
+    const std::pair now (display.getVersionBehindGlass(), glass.getPosition());
+    if (now == glassShows || glassAge < 0.05) return;
     glassAge = 0.0;
-    glassAudio = audio;
-    glass.repaint();
+    // nothing moves behind its lower part: there it stays as it is, unless the glass itself has moved
+    const int moving = displayY + juce::roundToInt (BandRaster::bottom) + glassReach - glass.getY();
+    glass.repaint (now.second == glassShows.second ? glass.getLocalBounds().withHeight (moving) : glass.getLocalBounds());
+    glassShows = now;
 }
 
 //==============================================================================

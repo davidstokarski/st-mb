@@ -35,6 +35,9 @@ public:
     void tick (double dt);
     /** What lies behind glass: analyser, shapes and lines without texts, pills and grips (display coordinates). */
     void paintScene (juce::Graphics&);
+    /** The part that shows through glass (display coordinates), and a number that goes up when the scene changes there. */
+    void setPartBehindGlass (juce::Rectangle<float> part) { raster.setPartBehindGlass (part); }
+    juce::uint32 getVersionBehindGlass() const noexcept { return raster.getVersionBehindGlass(); }
 
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
@@ -135,6 +138,7 @@ private:
     float outHold = -120.0f;
     double outHoldFor = 0.0;
     std::array<int, 3> meterShown { -1, -1, -1 };
+    st::StillPicture<int> meterStill;                       // everything but the bars, by the held value
     uint32_t lastHistory = 0;
     double silentFor = 0.0;
 
@@ -178,7 +182,7 @@ private:
     bool updateSpectrum (double dt);
     bool updateChange (double dt);
     bool updatePlus (double dt);
-    bool updateReadouts (double dt);
+    juce::Range<float> updateReadouts (double dt);           // the rows where something moved
     bool updateListen (double dt);
     void updateMeter (double dt);
     void updateOrder();
@@ -186,6 +190,7 @@ private:
     void buildColours();
     void buildLevels();
     void buildGain();
+    void buildChange();
     void buildDots();
     void buildEdges();
     bool hasFreeSlot() const;

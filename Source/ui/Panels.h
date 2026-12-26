@@ -85,10 +85,16 @@ private:
     juce::Image base;                  // shadow, disc, unlit ticks and face for one pixel scale
     float baseScale = 0.0f;
 
+    // what stands still while the ticks move: the face with its value, and the live number between two changes
+    struct Face { float value; bool showsValue, typing; juce::uint32 ink; bool operator== (const Face& f) const { return std::tie (value, showsValue, typing, ink) == std::tie (f.value, f.showsValue, f.typing, f.ink); } };
+    st::StillPicture<Face> face;
+    st::StillPicture<std::pair<juce::String, juce::uint32>> number;
+
     juce::Point<float> middle() const { return { (float) size * 0.5f, centreY }; }
     void renderBase (float scale);
     void addTick (juce::Path&, int index) const;
     juce::Rectangle<int> tickArea (int first, int last) const;
+    static juce::Rectangle<int> liveTextArea() { return juce::Rectangle<int> (80, 20).withCentre ({ size / 2, juce::roundToInt (centreY + 47.0f) }); }
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ThresholdDial)
 };
 

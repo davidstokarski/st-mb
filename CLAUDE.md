@@ -35,6 +35,12 @@ Plugin-specific notes:
 - Presets (`Source/FactoryPresets.cpp`): bands go into the slots from low to high so the colours run in order. Written for
   about -18 dBFS RMS; the preset suite prints the level change and the strongest gain change per band on a test sound:
   read those numbers after changing one. "Init" comes from the shell.
+- While music plays only what looks different may be drawn anew. `BandDisplay::tick` tells the raster what kind of thing has
+  changed (`BandRaster::update`), and the raster finds the rows that look different: only those are worked out and repainted.
+  What stands still is kept as pictures (the dial's face and number, the output meter's scale), each with a state that holds
+  everything it depends on. The glass renews its blur only when something behind it has changed. The suites "display picture"
+  (against `tests/PlainRaster.h`, the plain way to draw it) and "display kept pictures" guard this; `--load` measures
+  (options: `st_load.h` in the shell; `--only panel`: four bands at work and one open).
 - Multiview module: `Source/ui/Strip.*`. Other plug-ins render it off screen: knobs and clicks only, no text fields or
   captured mouse of its own.
 - Colours, fonts, icons: `st::Theme` (set in `Source/ui/Style.cpp::applyTheme`), `stmb::bandColour`, `st::fonts`, `st::icons`.

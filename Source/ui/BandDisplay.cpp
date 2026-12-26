@@ -71,6 +71,10 @@ namespace
 
     float levelY (float db) noexcept { return levelTop + (levelBottom - levelTop) * juce::jlimit (-0.1f, 1.12f, -db / levelRange); }
 
+    /** The rows of a live number whose baseline is at y (it is put on whole pixels). */
+    juce::Range<float> labelRows (float y) noexcept { return { y - labelRise - 1.0f, y - labelRise + labelHeight + 1.0f }; }
+    juce::Range<float> both (juce::Range<float> a, juce::Range<float> b) noexcept { return a.isEmpty() ? b : b.isEmpty() ? a : a.getUnionWith (b); }
+
     struct Rgb { float r, g, b; explicit Rgb (juce::Colour c) : r (c.getFloatRed()), g (c.getFloatGreen()), b (c.getFloatBlue()) {} };
 }
 
@@ -148,21 +152,25 @@ void BandDisplay::settle()
 void BandDisplay::tick (double dt)
 {
     const double motion = ready ? dt : 10.0;      // the first frame shows everything in place
-    bool moved = readBands (motion);
-    const bool levels = updateSpectrum (dt);
-    if (updateChange (motion)) moved = true;
+    const bool moved = readBands (motion), levels = updateSpectrum (dt), change = updateChange (motion);
     if (levels) buildLevels();
-    if (moved || ! ready) buildGain();
-    if (moved || levels || ! ready) raster.markDirty();
+    if (moved) buildGain();
+    if (moved || change) buildChange();
+    const int what = moved ? BandRaster::everything : (levels ? BandRaster::levels : 0) | (change ? BandRaster::liveChange : 0);
+    auto rows = what != 0 ? raster.update (what) : juce::Range<float>();
 
     bool over = updatePlus (motion);
-    over = updateReadouts (motion) || over;
+    rows = both (rows, updateReadouts (motion));
     over = updateListen (motion) || over;
     over = placeBubble() || over;
     over = bubble.tick (motion, 16.0f) || over;
     ready = true;
     updateMeter (dt);
-    if (moved || levels || over) repaint (0, 0, juce::roundToInt (BandRaster::right), getHeight());
+
+    // while music plays only the rows are painted in which something moves
+    if (moved || over) rows = { 0.0f, BandRaster::bottom };
+    if (! rows.isEmpty())
+        repaint (juce::Rectangle<float> (0.0f, rows.getStart(), BandRaster::right, rows.getLength()).getSmallestIntegerContainer());
 }
 
 bool BandDisplay::readBands (double dt)
@@ -444,31 +452,43 @@ bool BandDisplay::updateChange (double dt)
     return moved;
 }
 
-/** The gain line and the live gain change: sum over the bands of (gain + gain change) x weight. */
+/** The gain line: sum over the bands of gain x weight. */
 void BandDisplay::buildGain()
 {
-    Row change {}, range {};
+    Row range {};
     gainDb.fill (0.0f);
     for (int b : order)
     {
         const auto& v = bands[(size_t) b];
-        const float g = v.gain.current * v.presence.current, c = v.change.current * v.presence.current, r = v.range.current * v.presence.current;
+        const float g = v.gain.current * v.presence.current, r = v.range.current * v.presence.current;
         for (size_t x = 0; x < gainDb.size(); ++x)
         {
             gainDb[x] += g * v.weight[x];
-            change[x] += c * v.weight[x];
             range[x] += r * v.weight[x];
         }
     }
-    auto& s = raster.scene;
     for (size_t x = 0; x < gainDb.size(); ++x)
     {
-        s.gain[x] = yForDb (gainDb[x]);
-        s.change[x] = juce::exactlyEqual (change[x], 0.0f) ? s.gain[x] : yForDb (gainDb[x] + change[x]);
+        raster.scene.gain[x] = yForDb (gainDb[x]);
         rangeY[x] = yForDb (gainDb[x] + range[x]);
     }
     buildDots();
     buildEdges();
+}
+
+/** The live gain change, on top of the gain. */
+void BandDisplay::buildChange()
+{
+    Row change {};
+    for (int b : order)
+    {
+        const auto& v = bands[(size_t) b];
+        const float c = v.change.current * v.presence.current;
+        if (! juce::exactlyEqual (c, 0.0f))
+            for (size_t x = 0; x < change.size(); ++x) change[x] += c * v.weight[x];
+    }
+    auto& s = raster.scene;
+    for (size_t x = 0; x < change.size(); ++x) s.change[x] = juce::exactlyEqual (change[x], 0.0f) ? s.gain[x] : yForDb (gainDb[x] + change[x]);
 }
 
 void BandDisplay::buildEdges()
@@ -589,14 +609,16 @@ bool BandDisplay::updatePlus (double dt)
     return hint.tick (dt, 10.0f) || moved;
 }
 
-bool BandDisplay::updateReadouts (double dt)
+juce::Range<float> BandDisplay::updateReadouts (double dt)
 {
-    bool moved = false;
+    juce::Range<float> rows;
     struct Place { int band; juce::Rectangle<float> text; float weight; };
     std::vector<Place> places;
     for (int b : order)
     {
         auto& v = bands[(size_t) b];
+        const auto before = v.readoutY.current;
+        bool moved = false;
         // the number changes 12 times a second at most, so it can be read (the dial's does too)
         v.untilText -= (float) dt;
         const int tenths = juce::roundToInt (v.change.current * 10.0f);
@@ -624,6 +646,8 @@ bool BandDisplay::updateReadouts (double dt)
         if (v.readout.current < 0.01f) v.readoutY.snap (v.readoutY.target);
         moved = v.readoutY.tick (dt, 5.0f) || moved;
         v.readoutY.current = up ? juce::jmin (v.readoutY.current, nearest) : juce::jmax (v.readoutY.current, nearest);
+        if ((moved || ! juce::exactlyEqual (v.readoutY.current, before)) && v.readout.current >= 0.01f)
+            rows = both (rows, both (labelRows (before), labelRows (v.readoutY.current)));
         places.push_back ({ b, juce::Rectangle<float> (v.textWidth + 6.0f, 13.0f).withCentre ({ x, v.readoutY.target - 4.5f }),
                             v.select.target * 100.0f + v.hover.target * 50.0f + widthOf (b) * 0.01f });
     }
@@ -639,9 +663,9 @@ bool BandDisplay::updateReadouts (double dt)
         for (int b : order) if (b != p.band && v.select.target < 0.5f && v.hover.target < 0.5f) free = free && ! getPillBounds (b).intersects (p.text);
         if (free) taken.push_back (p.text);
         v.readout.setTarget (free ? 1.0f : 0.0f);
-        moved = v.readout.tick (dt, free ? 10.0f : 7.0f) || moved;
+        if (v.readout.tick (dt, free ? 10.0f : 7.0f)) rows = both (rows, labelRows (v.readoutY.current));
     }
-    return moved;
+    return rows;
 }
 
 bool BandDisplay::updateListen (double dt)
@@ -764,6 +788,7 @@ void BandDisplay::paint (juce::Graphics& g)
 
 void BandDisplay::paintFrequencies (juce::Graphics& g)
 {
+    if (! g.clipRegionIntersects (juce::Rectangle<float> (0.0f, labelBaseline - 12.0f, plotWidth, 16.0f).getSmallestIntegerContainer())) return;
     if (labels.getNumGlyphs() == 0)
     {
         const auto font = st::fonts::medium (11.1f);
@@ -829,6 +854,8 @@ void BandDisplay::paintReadout (juce::Graphics& g, int b)
     auto& v = bands[(size_t) b];
     const float a = v.readout.current * v.presence.current;
     if (a < 0.01f || v.text.isEmpty()) return;
+    const auto rows = labelRows (v.readoutY.current);
+    if (! g.clipRegionIntersects (juce::Rectangle<float> (0.0f, rows.getStart(), BandRaster::right, rows.getLength()).getSmallestIntegerContainer())) return;
     const float scale = raster.getScale();
     renderLabel (v, scale, st::Theme::get().silkInkQuiet.interpolatedWith (inkOf (b), v.select.current));
 
@@ -839,7 +866,7 @@ void BandDisplay::paintReadout (juce::Graphics& g, int b)
 void BandDisplay::paintSprite (juce::Graphics& g, Sprite& s, const Sprite::Key& key, juce::Rectangle<float> r, float alpha,
                                const std::function<void (juce::Graphics&, juce::Rectangle<float>)>& paintIt)
 {
-    if (alpha < 0.01f || r.isEmpty()) return;
+    if (alpha < 0.01f || r.isEmpty() || ! g.clipRegionIntersects (r.expanded (spriteMargin + 1.0f).getSmallestIntegerContainer())) return;
     const float scale = raster.getScale();
     const int w = (int) std::ceil ((r.getWidth() + 2.0f * spriteMargin) * scale), h = (int) std::ceil ((r.getHeight() + 2.0f * spriteMargin) * scale);
     if (s.image.getWidth() != w || s.image.getHeight() != h || s.key != key || ! juce::exactlyEqual (s.scale, scale))
@@ -935,7 +962,7 @@ void BandDisplay::paintJoint (juce::Graphics& g, int lower)
 void BandDisplay::paintPlus (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    if (const auto r = getPlusBounds(); ! r.isEmpty())
+    if (const auto r = getPlusBounds(); ! r.isEmpty() && g.clipRegionIntersects (r.expanded (1.0f).getSmallestIntegerContainer()))
     {
         const float a = plus.current, lit = plusHover.current;
         const auto c = r.getCentre();
@@ -956,7 +983,7 @@ void BandDisplay::paintPlus (juce::Graphics& g)
         g.fillRoundedRectangle (juce::Rectangle<float> (7.15f, 1.2f).withCentre (c), 0.6f);
         g.fillRoundedRectangle (juce::Rectangle<float> (1.2f, 7.15f).withCentre (c), 0.6f);
     }
-    if (hint.current > 0.01f)
+    if (hint.current > 0.01f && g.clipRegionIntersects (juce::Rectangle<float> (0.0f, zeroY + 18.0f, plotWidth, 20.0f).getSmallestIntegerContainer()))
     {
         g.setColour (t.textFaint.withMultipliedAlpha (hint.current));
         style::textOn (g, "Click + to add a band", st::fonts::medium (12.4f), 0.5f * plotWidth, zeroY + 33.0f);
@@ -967,7 +994,7 @@ void BandDisplay::paintPlus (juce::Graphics& g)
 void BandDisplay::paintListen (juce::Graphics& g)
 {
     const auto r = getListenBounds();
-    if (r.isEmpty() || selected < 0) return;
+    if (r.isEmpty() || selected < 0 || ! g.clipRegionIntersects (r.expanded (4.0f).getSmallestIntegerContainer())) return;
     const auto& t = st::Theme::get();
     const float a = listen.current, lit = hover.target == Target::listenBar || hover.target == Target::listenLow || hover.target == Target::listenHigh ? 1.0f : 0.0f;
     const auto colour = inkOf (selected);
@@ -987,22 +1014,21 @@ void BandDisplay::paintListen (juce::Graphics& g)
 
 void BandDisplay::paintMeter (juce::Graphics& g)
 {
+    // only the bars move all the time
     const auto& t = st::Theme::get();
-    juce::ColourGradient grey (t.silkMark.interpolatedWith (t.spectrum, 0.45f).withAlpha (0.9f), 0.0f, meterTop - 3.0f, t.textFaint.withAlpha (0.45f), 0.0f, meterBottom, false);
-    for (size_t c = 0; c < 2; ++c)
+    meterStill.draw (g, *this, getMeterBounds().getSmallestIntegerContainer(), meterShown[2], [&] (juce::Graphics& p)
     {
-        const juce::Rectangle<float> slot (meterX[c], meterTop, meterWidth, meterBottom - meterTop);
-        g.setColour (juce::Colours::black.withAlpha (0.4f));
-        g.fillRoundedRectangle (slot, 2.4f);
-        const float height = 0.25f * (float) meterShown[c];
-        if (height < 0.5f) continue;
-        g.setGradientFill (grey);
-        g.fillRoundedRectangle (slot.withTop (slot.getBottom() - height), juce::jmin (2.4f, 0.5f * height));
-    }
-    g.setColour (meterShown[2] > 0 ? t.danger : t.silkInk);
-    style::textOn (g, meterShown[2] > -10000 ? juce::String ((float) meterShown[2] * 0.1f, 1) : juce::String ("-inf"), st::fonts::semibold (11.1f), meterCentre, 24.2f);
-    g.setColour (t.textFaint);
-    style::textOn (g, "Out", st::fonts::semibold (11.6f), meterCentre, 453.0f);
+        p.setColour (juce::Colours::black.withAlpha (0.4f));
+        for (const float x : meterX) p.fillRoundedRectangle (x, meterTop, meterWidth, meterBottom - meterTop, 2.4f);
+        p.setColour (meterShown[2] > 0 ? t.danger : t.silkInk);
+        style::textOn (p, meterShown[2] > -10000 ? juce::String ((float) meterShown[2] * 0.1f, 1) : juce::String ("-inf"), st::fonts::semibold (11.1f), meterCentre, 24.2f);
+        p.setColour (t.textFaint);
+        style::textOn (p, "Out", st::fonts::semibold (11.6f), meterCentre, 453.0f);
+    });
+    g.setGradientFill ({ t.silkMark.interpolatedWith (t.spectrum, 0.45f).withAlpha (0.9f), 0.0f, meterTop - 3.0f, t.textFaint.withAlpha (0.45f), 0.0f, meterBottom, false });
+    for (size_t c = 0; c < 2; ++c)
+        if (const float high = 0.25f * (float) meterShown[c]; high >= 0.5f)
+            g.fillRoundedRectangle (meterX[c], meterBottom - high, meterWidth, high, juce::jmin (2.4f, 0.5f * high));
 }
 
 void BandDisplay::showBubble (const juce::String& text, juce::Point<float> where)
@@ -1145,7 +1171,7 @@ void BandDisplay::setHover (Hit h)
         showBubbleOnLine (st::params::formatHz (h.target == Target::edgeHigh ? juce::jmin (v.s.highHz, limits::freqMax) : v.s.lowHz), x);
     }
     else bubble.setTarget (0.0f);
-    repaint (0, 0, juce::roundToInt (BandRaster::right), getHeight());
+    repaint (0, 0, juce::roundToInt (BandRaster::right), juce::roundToInt (BandRaster::bottom));
 }
 
 juce::String BandDisplay::getTooltip()

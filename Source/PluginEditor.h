@@ -45,7 +45,7 @@ private:
 
     std::array<bool, stmb::kMaxBands> used {};
     double glassAge = 0.0;
-    uint32_t glassAudio = 0;            // analyser position the glass shows
+    std::pair<juce::uint32, juce::Point<int>> glassShows { 0, { -1, -1 } };      // the version of what is behind it, and where it was
     int placedSlide = -1;
     bool forwardingKey = false;
 
