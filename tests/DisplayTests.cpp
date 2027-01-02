@@ -588,3 +588,34 @@ static test::Suite rough ("display in any state", []
     w.ed.reset();
     check (host.open.empty(), "closing the window in the middle of a drag ends the host's gesture");
 });
+
+static test::Suite closing ("display and panel closed while held", []
+{
+    struct Gestures : juce::AudioProcessorParameter::Listener
+    {
+        int open = 0;
+        void parameterValueChanged (int, float) override {}
+        void parameterGestureChanged (int, bool begins) override { open += begins ? 1 : -1; }
+    };
+    for (const juce::String what : { "pill", "threshold", "edge", "release", "delta" })
+    {
+        Window w (test::designState);
+        w.e().selectBand (1);
+        w.run();
+        Gestures g;
+        for (auto* q : w.p.getParameters()) q->addListener (&g);
+        juce::Component* c = &w.d();
+        Spot at = w.d().getPillBounds (1).getCentre();
+        if (what == "edge") at = w.d().getJointBounds (1).isEmpty() ? w.d().getGripBounds (1, true).getCentre() : w.d().getJointBounds (1).getCentre();
+        if (what == "release") { c = w.e().getPanel().getKnob ("release"); at = c->getLocalBounds().toFloat().getCentre(); }
+        if (what == "delta")   { c = w.e().getFooter().getControls()[7]; at = c->getLocalBounds().toFloat().getCentre(); }
+        const int mods = what == "threshold" ? alt : 0;
+        c->mouseDown (st::testing::mouseEvent (*c, at, 1, mods));
+        c->mouseDrag (st::testing::mouseEvent (*c, at.translated (12.0f, 12.0f), 1, mods));
+        const int held = g.open;
+        w.ed.reset();
+        check (held > 0 && g.open == 0, what + ": " + juce::String (held) + " gestures while held, " + juce::String (g.open) + " after the window has closed");
+        check (w.p.apvts.getRawParameterValue (ids::delta)->load() < 0.5f, what + ": nothing is left listening");
+        for (auto* q : w.p.getParameters()) q->removeListener (&g);
+    }
+});

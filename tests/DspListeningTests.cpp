@@ -133,3 +133,54 @@ static test::Suite fastRelease ("dsp release below 5 ms", []
         check (last < 4.0, "0.1 ms is back within a few cycles (" + num (last) + " ms)");
     }
 });
+
+/** Everything that moves beside it: Delta stays what the dynamics take away, and the sound after it is as if nobody had listened. */
+static test::Suite deltaMoves ("dsp delta while things move", []
+{
+    struct Case { double fs; int channels, block, quality; Phase phase; };
+    static const char* const names[] = { "gain", "edges", "channels", "slope", "a band goes", "a band is bypassed", "solo", "lookahead", "mix" };
+    for (auto& c : { Case { 48000, 2, 64, 0, Phase::zeroLatency }, { 44100, 1, 7, 1, Phase::zeroLatency }, { 48000, 2, 64, 0, Phase::linear } })
+        for (int what = 0; what < (int) std::size (names); ++what)
+        {
+            const int n = (int) (c.fs * 1.5);
+            Pair x { noise (n, 0.3, 5), noise (n, 0.25, 6) };
+            for (int i = 0; i < n; ++i) for (auto* s : { &x.l, &x.r }) (*s)[(size_t) i] *= (float) (0.55 + 0.45 * std::sin (i * 20.0 / c.fs));
+            if (c.channels == 1) std::fill (x.r.begin(), x.r.end(), 0.0f);      // (the engine doesn't touch it)
+            enum Listens { never, always, sometimes };
+            auto render = [&] (bool gains, bool dynamics, Listens listens)
+            {
+                Rig r (c.fs, c.channels);
+                r.block = c.block;
+                for (int b = 0; b < 3; ++b)
+                {
+                    auto& s = r.band (b, 100.0f * std::pow (5.0f, (float) b), 500.0f * std::pow (5.0f, (float) b));
+                    s.mode = b;  s.thresholdDb = -35.0f;  s.rangeDb = dynamics ? 9.0f : 0.0f;  s.attackMs = 3.0f;  s.releaseMs = b == 1 ? 0.4f : 50.0f;  s.link = 0.5f;
+                    s.gainDb = gains ? 8.0f * (float) (b - 1) : 0.0f;
+                }
+                r.s.outputDb = gains ? -6.0f : 0.0f;
+                r.s.delta = listens == always;
+                r.prepare (c.phase, c.quality);
+                return r.run (x, [&] (int at)
+                {
+                    const double t = at / c.fs;
+                    const bool now = t > 0.5 && t < 0.9;
+                    auto& b = r.s.bands[1];
+                    if (listens == sometimes) r.s.delta = std::fmod (t, 0.2) < 0.1 && t < 1.0;
+                    if (what == 0 && gains) b.gainDb = (float) (12.0 * std::sin (t * 9.0));
+                    if (what == 1) { b.lowHz = (float) (500.0 + 200.0 * std::sin (t * 9.0)); b.highHz = now ? 1800.0f : 2500.0f; }
+                    if (what == 2) b.channels = (int) (now ? Channels::side : Channels::stereo);
+                    if (what == 3) r.s.slope = now ? 2 : 1;
+                    if (what == 4) b.used = ! now;
+                    if (what == 5) b.bypass = now;
+                    if (what == 6) b.solo = now;
+                    if (what == 7) b.lookaheadMs = now ? 5.0f : 0.0f;
+                    if (what == 8) r.s.mix = now ? 0.3f : 1.0f;
+                });
+            };
+            const auto label = juce::String (name (c.phase, c.quality)) + ", " + names[what];
+            const double off = worst (render (true, true, always), difference (render (false, false, never), render (false, true, never)), (int) (0.1 * c.fs));
+            check (off < 1.0e-3, label + ": Delta is off by " + num (off, 6));
+            const double left = worst (render (true, true, sometimes), render (true, true, never), (int) (1.35 * c.fs));
+            check (left <= 0.0, label + ": listening on and off leaves " + num (left, 9));
+        }
+});
