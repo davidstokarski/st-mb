@@ -34,11 +34,6 @@ StMbEditor::StMbEditor (StMbProcessor& p)
     header.toFront (false);
 
     display.onSelectionChanged = [this] (int b) { selectBand (b); };
-    display.onTypeGain = [this] (int b)
-    {
-        selectBand (b);
-        panel.typeGain();
-    };
     panel.onClose = [this] { selectBand (-1); };
     footer.onAnalyzerMode = [this] (int m) { setAnalyzerMode (m); };
 

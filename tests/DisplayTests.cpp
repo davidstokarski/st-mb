@@ -63,7 +63,6 @@ namespace
             ed.reset (p.createEditor());
             e().setSize (StMbEditor::designWidth, StMbEditor::designHeight);
             e().driveFramesManually();
-            d().onTypeGain = [this] (int b) { typed = b; };
             run();
         }
         StMbEditor& e() { return dynamic_cast<StMbEditor&> (*ed); }
@@ -96,7 +95,6 @@ namespace
 
         StMbProcessor p;
         std::unique_ptr<juce::AudioProcessorEditor> ed;
-        int typed = -1;
     };
 
     float x (float hz) { return BandDisplay::xForHz (hz); }
@@ -353,11 +351,8 @@ static test::Suite pills ("display pill gestures", []
     w.undo();
     check (close (w.band (1).thresholdDb, threshold), "one undo step");
 
-    w.doubleClick (pill());
-    check (w.typed == 1 && close (w.band (1).gainDb, gain), "double-click asks for the gain to be typed and changes nothing");
-    w.click (pill(), cmd);
-    check (close (w.band (1).gainDb, 0.0f), "Cmd-click = gain back to 0");
-    check (w.undo() && close (w.band (1).gainDb, gain), "one undo step");
+    w.drag (pill(), { 30.0f, 1.0f }, alt);
+    check (close (w.band (1).gainDb, gain) && close (w.band (1).thresholdDb, threshold), "an Alt-drag that goes sideways is neither that nor a click");
 
     // Shift in the middle: no jump, and a fifth from there on
     {
@@ -444,6 +439,162 @@ static test::Suite edges ("display edge gestures", []
     check (w.band (3).highHz >= limits::freqMax, "at the other end too");
 });
 
+/** Pills, edges and the ends of the listening range answer like knobs: type, reset, menu, wheel. */
+static test::Suite handles ("display handles like knobs", []
+{
+    // the host is asked for its items when a parameter's menu is made: so it can be seen without opening one
+    struct HostContext : juce::AudioProcessorEditorHostContext
+    {
+        std::unique_ptr<juce::HostProvidedContextMenu> getContextMenuForParameter (const juce::AudioProcessorParameter* q) const override
+        {
+            asked = dynamic_cast<const juce::AudioProcessorParameterWithID*> (q)->paramID;
+            return {};
+        }
+        mutable juce::String asked;
+    } context;
+    Window w ([] (StMbProcessor& p)
+    {
+        test::designState (p);
+        test::setBand (p, 1, "sc_source", (float) Source::custom);
+        test::setBand (p, 1, "sc_low", 500.0f);
+        test::setBand (p, 1, "sc_high", 2000.0f);
+    });
+    w.ed->setHostContext (&context);
+    Host host (w.p);
+    BandActions a (w.p);
+    auto& d = w.d();
+    const auto line = [] (float hz) { return Spot (x (hz), 400.0f); };
+    const auto value = [&w] (const char* id) { return w.p.apvts.getRawParameterValue (id)->load(); };
+    struct Case { const char *name, *id, *partner; std::function<Spot()> at; float usual; const char* text; float typed; const char* tooFar; float end; };
+    const Case cases[] = {
+        { "a pill",                       "b2_gain",    nullptr,  [&] { return d.getPillBounds (1).getCentre(); }, 0.0f, "-3,5", -3.5f, "99", 24.0f },
+        { "another band's pill",          "b1_gain",    nullptr,  [&] { return d.getPillBounds (0).getCentre(); }, 0.0f, "4 dB", 4.0f, "-99", -24.0f },
+        { "the line where a band ends",   "b1_high",    nullptr,  [&] { return line (110.0f); }, 128.0f, "150", 150.0f, "5k", 200.0f },
+        { "the line where a band begins", "b2_low",     nullptr,  [&] { return line (200.0f); }, 300.0f, "0,4 kHz", 400.0f, "20", 110.0f },
+        { "a grip",                       "b2_high",    nullptr,  [&] { return d.getGripBounds (1, true).getCentre(); }, 800.0f, "1.5k", 1500.0f, "20", 200.0f * limits::minWidth },
+        { "the line between two bands",   "b3_high",    "b4_low", [&] { return line (6000.0f); }, std::sqrt (2400.0f * 16000.0f), "5k", 5000.0f, "20k", 16000.0f / limits::minWidth },
+        { "the last line",                "b4_high",    nullptr,  [&] { return line (16000.0f); }, 20000.0f, "12k", 12000.0f, "20k", 20000.0f },
+        { "the listening range's low end",  "b2_sc_low",  nullptr, [&] { return Spot (d.getListenBounds().getX(), d.getListenBounds().getCentreY()); }, 200.0f, "300", 300.0f, "9k", 2000.0f / limits::minWidth },
+        { "the listening range's high end", "b2_sc_high", nullptr, [&] { return Spot (d.getListenBounds().getRight(), d.getListenBounds().getCentreY()); }, 1200.0f, "3k", 3000.0f, "20", 500.0f * limits::minWidth } };
+    const auto start = values (w.p);
+    for (const auto& c : cases)
+    {
+        const juce::String name (c.name), id (c.id);
+        const float before = value (c.id);
+        const bool hz = ! id.contains ("gain");
+        const auto fresh = [&] { st::ValueEntry::closeAny(); st::pumpMessages (0.01); w.e().selectBand (1); w.run(); w.p.apvts.copyState(); w.p.undoManager.clearUndoHistory(); host.reset(); };     // (an undone frequency can come back a rounding off, which the state takes as a change of its own)
+        const auto is = [&] (float want) { return (hz ? closeHz (value (c.id), want) : close (value (c.id), want)) && (c.partner == nullptr || juce::exactlyEqual (value (c.partner), value (c.id))); };
+        const auto back = [&] { return w.undo() && ! w.p.undoManager.canUndo() && changed (start, values (w.p)) == 0; };
+        for (const int mods : { cmd, alt })
+        {
+            fresh();
+            w.click (c.at(), mods);
+            check (is (c.usual) && changed (start, values (w.p)) == (c.partner != nullptr ? 2 : 1), name + (mods == cmd ? ": Cmd" : ": Alt") + "-click resets it (" + juce::String (value (c.id), 2) + ")");
+            check (back() && host.clean(), name + ": one undo step");
+        }
+        fresh();
+        const auto there = c.at();
+        const auto second = st::testing::mouseEvent (d, there, 2, cmd);
+        w.click (there, cmd);
+        d.mouseDown (second);
+        d.mouseUp (second);
+        d.mouseDoubleClick (second);
+        w.run();
+        check (st::testing::openField (d) == nullptr && is (c.usual) && back(), name + ": two quick resets open no field and reset nothing else");
+
+        for (const bool far : { false, true })
+        {
+            fresh();
+            w.doubleClick (c.at());
+            auto* field = st::testing::openField (d);
+            check (field != nullptr && is (before) && d.getLocalBounds().withRight ((int) BandRaster::right + 1).contains (field->getBounds()), name + ": a double-click opens a field and changes nothing");
+            if (field == nullptr) continue;
+            field->setText (far ? c.tooFar : c.text, false);
+            field->onReturnKey();
+            w.run();
+            check (is (far ? c.end : c.typed), name + ": " + (far ? c.tooFar : c.text) + " typed is " + juce::String (value (c.id), 2));
+            check (is (before) || (back() && host.clean()), name + ": typing is one undo step");
+        }
+        fresh();
+        w.doubleClick (c.at());
+        for (const bool emptied : { false, true })
+        {
+            if (auto* field = st::testing::openField (d)) { if (emptied) field->setText ({}, false); field->onReturnKey(); }
+            check (changed (start, values (w.p)) == 0 && ! w.p.undoManager.canUndo(), name + (emptied ? ": an emptied" : ": an untouched") + " field changes nothing");
+            fresh();
+            w.doubleClick (c.at());
+        }
+
+        // the wheel: a notch is the family's, however often, and one undo step
+        fresh();
+        auto& q = w.p.param (id);
+        const float from = q.getValue();
+        const int mods = hz ? 0 : cmd;
+        const auto at = c.at();
+        for (int i = 0; i < 4; ++i) w.wheel (at, -0.25f, mods);
+        float want = from;
+        for (int i = 0; i < 4; ++i) want = st::feel::wheelTarget (q, want, -1.0f);
+        check (std::abs (q.getValue() - want) < 0.001f && (c.partner == nullptr || juce::exactlyEqual (value (c.partner), value (c.id))), name + ": four notches turn it (" + juce::String (before, 2) + " to " + juce::String (value (c.id), 2) + ")");
+        st::WheelTurn::endAny();
+        check (back() && host.clean(), name + ": one turn is one undo step");
+    }
+
+    // turned against its neighbour an edge stops there, joined, and doesn't take that along
+    w.e().selectBand (1);
+    w.run();
+    for (int i = 0; i < 40; ++i) w.wheel (line (110.0f), 0.25f);
+    check (a.joinedAbove (0) == 1 && closeHz (w.band (1).lowHz, 200.0f), "the wheel stops an edge at its neighbour (" + juce::String (w.band (0).highHz, 1) + ")");
+    st::WheelTurn::endAny();
+    w.undo();
+
+    // the whole listening range has two values, so there is nothing to type
+    const auto bar = [&] { return d.getListenBounds().getCentre(); };
+    for (int how = 0; how < 3; ++how)
+    {
+        w.p.undoManager.clearUndoHistory();
+        if (how == 0) w.doubleClick (bar()); else w.click (bar(), how == 1 ? cmd : alt);
+        check (closeHz (w.band (1).scLowHz, 200.0f) && closeHz (w.band (1).scHighHz, 1200.0f) && st::testing::openField (d) == nullptr, "the whole listening range goes back to the band's own");
+        check (w.undo() && closeHz (w.band (1).scLowHz, 500.0f) && closeHz (w.band (1).scHighHz, 2000.0f) && ! w.p.undoManager.canUndo(), "one undo step");
+    }
+    w.click (w.d().getJointBounds (2).getCentre(), cmd);
+    check (a.joinedAbove (2) == 3 && closeHz (w.band (2).highHz, std::sqrt (2400.0f * 16000.0f)), "Cmd-click on the button of two bands puts their edge in the middle, and leaves them joined");
+    w.undo();
+
+    // the band goes while its value is typed
+    w.doubleClick (d.getPillBounds (0).getCentre());
+    test::setBand (w.p, 0, "used", 0);
+    if (auto* field = st::testing::openField (d))
+    {
+        field->setText ("7", false);
+        field->onReturnKey();
+        check (close (value ("b1_gain"), 1.5f), "a band that has gone isn't changed");
+    }
+    else check (false, "a field over the first band's pill");
+    w.undo();
+
+   #if JUCE_MAC     // (there a menu opens a message later, and not at all when the window has gone by then)
+    st::ValueEntry::closeAny();
+    test::setBand (w.p, 0, "used", 1);
+    w.e().selectBand (1);
+    w.run();
+    for (const auto& c : cases)
+    {
+        context.asked.clear();
+        const auto before = values (w.p);
+        const auto at = c.at();
+        w.drag (at, { 30.0f, 30.0f }, juce::ModifierKeys::rightButtonModifier, 2);
+        check (context.asked == c.id && changed (before, values (w.p)) == 0, juce::String (c.name) + ": a right-click opens its menu and moves nothing");
+        w.e().selectBand (1);
+        w.run();
+    }
+    context.asked.clear();
+    w.drag ({ x (450.0f), 300.0f }, { 30.0f, 30.0f }, juce::ModifierKeys::rightButtonModifier, 2);
+    check (context.asked.isEmpty() && w.d().getSelectedBand() == 1, "a band has its own menu");
+   #endif
+    w.ed->setHostContext (nullptr);
+    w.ed.reset();
+});
+
 static test::Suite adding ("display add and remove", []
 {
     Window w;
@@ -459,7 +610,7 @@ static test::Suite adding ("display add and remove", []
     w.hover ({ x (5000.0f), w.d().getLineY (x (5000.0f)) });
     check (w.d().getPlusBounds().contains (Spot (x (5000.0f), w.d().getLineY (x (5000.0f)))), "the + follows the pointer along the line");
     w.doubleClick (w.d().getPlusBounds().getCentre());
-    check (w.p.isBandUsed (1) && ! w.p.isBandUsed (2) && w.typed == -1 && closeHz (std::sqrt (w.band (1).lowHz * w.band (1).highHz), 5000.0f), "a double click on the + adds one band only");
+    check (w.p.isBandUsed (1) && ! w.p.isBandUsed (2) && st::testing::openField (w.d()) == nullptr && closeHz (std::sqrt (w.band (1).lowHz * w.band (1).highHz), 5000.0f), "a double click on the + adds one band only");
 
     check (w.key (juce::KeyPress::deleteKey) && ! w.p.isBandUsed (1) && w.d().getSelectedBand() == -1, "Delete removes the selected band");
     check (w.undo() && w.p.isBandUsed (1), "one undo step");

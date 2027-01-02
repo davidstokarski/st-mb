@@ -181,8 +181,6 @@ public:
 
     /** The close button. */
     std::function<void()> onClose;
-    /** Opens the text field of the Gain knob. */
-    void typeGain();
 
     /** Controls by parameter suffix (ids::bandSuffixes), or nullptr. */
     st::ParameterControl* getControl (const juce::String& suffix) const;

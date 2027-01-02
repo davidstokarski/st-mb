@@ -179,16 +179,17 @@ static test::Suite selection ("panel selection", []
     check (w.selected (5), "a restored session brings its selection");
     settle();
 
-    // the display asks for typing a gain
-    w.e().getDisplay().onTypeGain (3);
+    // typing a gain at its pill selects the band, and its knob follows
+    auto& d = w.e().getDisplay();
+    st::testing::doubleClick (d, d.getPillBounds (3).getCentre());
     check (w.selected (3), "typing a gain selects the band");
-    auto* field = st::testing::openField (*w.panel().getKnob ("gain"));
-    check (field != nullptr, "and opens the Gain knob's text field");
+    auto* field = st::testing::openField (d);
+    check (field != nullptr, "and opens a text field");
     if (field != nullptr)
     {
         field->setText ("-4.5", false);
         field->onReturnKey();
-        check (std::abs (w.value (ids::band (3, "gain")) + 4.5f) < 0.01f, "the typed gain is set");
+        check (std::abs (w.value (ids::band (3, "gain")) + 4.5f) < 0.01f && w.panel().getKnob ("gain")->getValueText().startsWith ("-4.5"), "the typed gain is set: " + w.panel().getKnob ("gain")->getValueText());
     }
     settle();
 });
@@ -372,6 +373,15 @@ static test::Suite footer ("panel footer", []
     const auto state = w.p.apvts.copyState().toXmlString();
     check (! state.contains ("analyzerMode") && ! state.contains ("selectedBand"), "editor state stays out of presets");
 
+    // what changes the latency is never turned by a stray wheel
+    for (int i : { 0, 1, 2 })
+    {
+        auto* menu = w.e().getFooter().getControls()[i];
+        const float before = w.value (wanted[i]);
+        for (float by : { 0.25f, -0.25f, -0.25f }) menu->mouseWheelMove (st::testing::mouseEvent (*menu, middle (*menu)), { 0.0f, by, false, false, false });
+        check (juce::approximatelyEqual (w.value (wanted[i]), before) == (i != 1), wanted[i] + (i == 1 ? " takes the wheel" : " leaves the wheel alone"));
+    }
+
     auto* bypass = w.e().getFooter().getControls().getLast();
     st::testing::click (*bypass, middle (*bypass));
     check (w.value (ids::bypass) > 0.5f, "bypass switches");
@@ -420,6 +430,17 @@ static test::Suite menus ("panel menus", []
         check (std::abs (w.value (ids::band (3, "sc_low")) - 16000.0f / limits::minWidth) < 20.0f, "the low end stays below the high end");
     }
     else check (false, "a text field opens for the range");
+    settle();
+    i = 0;
+    for (juce::PopupMenu::MenuItemIterator it (custom); it.next();) if (! it.getItem().isSeparator && i++ == 4) it.getItem().action();
+    if (auto* field = st::testing::openField (*source))
+    {
+        const float before = w.value (ids::band (3, "sc_low"));
+        field->setText ({}, false);
+        field->onReturnKey();
+        check (juce::exactlyEqual (w.value (ids::band (3, "sc_low")), before), "an emptied field changes nothing");
+    }
+    else check (false, "a text field opens for the range again");
     settle();
 
     // every control lies on the glass and none over another

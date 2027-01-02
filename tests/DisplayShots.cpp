@@ -113,5 +113,20 @@ namespace
         d.mouseDown (st::testing::mouseEvent (d, at));
         for (float y = 0.0f; y > -50.0f; y -= 2.0f) d.mouseDrag (st::testing::mouseEvent (d, at.translated (0.0f, y)));
     }));
+    Shot typePill ("d20_type_pill", designState, pointing ([] (auto& d) { st::testing::doubleClick (d, d.getPillBounds (1).getCentre()); }));
+    Shot typeEdge ("d21_type_edge", designState, pointing ([] (auto& d)
+    {
+        const juce::Point<float> at (stmb::BandDisplay::xForHz (6000.0f), 300.0f);
+        d.mouseMove (st::testing::mouseEvent (d, at));
+        st::testing::doubleClick (d, at);
+    }));
+    Shot typeEnd ("d22_type_first_edge", [] (StMbProcessor& p) { designState (p); setBand (p, 0, "low", 22.0f); }, pointing ([] (auto& d) { st::testing::doubleClick (d, { stmb::BandDisplay::xForHz (22.0f), 300.0f }); }));
+    Shot typeListen ("d23_type_listening", [] (StMbProcessor& p)
+    {
+        designState (p);
+        setBand (p, 1, "sc_source", 1);
+        setBand (p, 1, "sc_low", 500);
+        setBand (p, 1, "sc_high", 2000);
+    }, pointing ([] (auto& d) { st::testing::doubleClick (d, { d.getListenBounds().getRight(), d.getListenBounds().getCentreY() }); }));
     Shot hoverJoint ("d19_hover_joint", designState, pointing ([] (auto& d) { d.mouseMove (st::testing::mouseEvent (d, d.getJointBounds (2).getCentre())); }));
 }

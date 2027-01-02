@@ -204,6 +204,48 @@ void BandActions::join (int lowerBand)
     endStep();
 }
 
+BandActions::Edge BandActions::getEdge (int band, bool high) const
+{
+    Edge e;
+    (high ? e.lower : e.upper) = band;
+    (high ? e.upper : e.lower) = high ? joinedAbove (band) : joinedBelow (band);
+    const int under = e.lower >= 0 ? -1 : neighbourBelow (band), over = e.upper >= 0 ? -1 : neighbourAbove (band);
+    e.from = e.lower >= 0 ? proc.getBandSettings (e.lower).lowHz * minWidth : under >= 0 ? proc.getBandSettings (under).highHz : freqMin;
+    e.to = e.upper >= 0 ? juce::jmin (freqMax, proc.getBandSettings (e.upper).highHz) / minWidth : over >= 0 ? proc.getBandSettings (over).lowHz : freqMax;
+    return e;
+}
+
+void BandActions::moveEdge (const Edge& e, float hz)
+{
+    hz = juce::jlimit (e.from, juce::jmax (e.from, e.to), hz);
+    beginStep ("Move band edge");
+    if (e.lower >= 0) put (e.lower, "high", hz);
+    if (e.upper >= 0) put (e.upper, "low", hz);
+    endStep();
+}
+
+float BandActions::getUsualPlace (const Edge& e) const
+{
+    if (e.upper < 0) return proc.getBandSettings (e.lower).lowHz * std::exp2 (newBandOctaves);
+    const float high = juce::jmin (freqMax, proc.getBandSettings (e.upper).highHz);
+    return e.lower < 0 ? high * std::exp2 (-newBandOctaves) : std::sqrt (proc.getBandSettings (e.lower).lowHz * high);
+}
+
+void BandActions::setListeningEnd (int band, bool high, float hz)
+{
+    const auto s = proc.getBandSettings (band);
+    setValue (band, high ? "sc_high" : "sc_low", high ? juce::jmax (hz, s.scLowHz * minWidth) : juce::jmin (hz, s.scHighHz / minWidth), "Listening range");
+}
+
+void BandActions::listenToOwnRange (int band)
+{
+    const auto s = proc.getBandSettings (band);
+    beginStep ("Listening range");
+    put (band, "sc_low", s.lowHz);
+    put (band, "sc_high", s.highHz);
+    endStep();
+}
+
 //==============================================================================
 juce::String BandActions::copySettings (int band) const
 {

@@ -1056,16 +1056,19 @@ void BandDisplay::showBubbleOnLine (const juce::String& text, float x)
     placeBubble();
 }
 
+/** Above a pill, or below it where there is no room. */
+juce::Point<float> BandDisplay::besidePill (int band) const
+{
+    const auto pill = getPillBounds (band);
+    return { pill.getCentreX(), pill.getY() > 66.0f ? pill.getY() - 18.0f : pill.getBottom() + 18.0f };
+}
+
 /** Keeps it with the pill or the line, which glide on after the last movement of the mouse. */
 bool BandDisplay::placeBubble()
 {
     const auto before = bubbleAt;
-    if (bubblePill >= 0 && bands[(size_t) bubblePill].visible())
-    {
-        const auto pill = getPillBounds (bubblePill);
-        bubbleAt = { pill.getCentreX(), pill.getY() > 66.0f ? pill.getY() - 18.0f : pill.getBottom() + 18.0f };
-    }
-    else if (bubbleOnLine) bubbleAt.y = juce::jmax (36.0f, getLineY (bubbleAt.x) - 25.0f);
+    if (bubblePill >= 0 && bands[(size_t) bubblePill].visible()) bubbleAt = besidePill (bubblePill);
+    else if (bubbleOnLine) bubbleAt.y = aboveLine (bubbleAt.x);
     return bubble.current > 0.01f && bubbleAt != before;
 }
 
@@ -1176,17 +1179,20 @@ void BandDisplay::setHover (Hit h)
 
 juce::String BandDisplay::getTooltip()
 {
+    const juce::String cmd (st::platform::kCmdKey), alt (st::platform::kAltKey), resets = cmd + "- or " + alt + "-click ";
+    const auto edge = [&] (const juce::String& drag, bool shared) { return drag + " Double-click to type its frequency; " + resets + (shared ? "puts it in the middle of both." : "makes the band two octaves wide."); };
     switch (hover.target)
     {
         case Target::pill:       return juce::String (bands[(size_t) hover.band].s.solo ? "Solo. " : bands[(size_t) hover.band].s.mute ? "Muted. " : bands[(size_t) hover.band].s.bypass ? "Off. " : "")
-                                      + "Drag up or down for gain, sideways to move the band. Double-click to type the gain. Scroll for range.";
-        case Target::edgeLow:    return "Drag to set where the band begins.";
-        case Target::edgeHigh:   return above[(size_t) hover.band] >= 0 ? "Drag to move the edge of both bands." : "Drag to set where the band ends.";
-        case Target::joint:      return "These bands are joined. Drag to move their edge, click to pull them apart.";
+                                      + "Drag up or down for gain, sideways to move the band, with " + alt + " for the threshold. Double-click to type the gain; " + resets + "resets it. Scroll for range, with "
+                                      + cmd + " for gain.";
+        case Target::edgeLow:    return edge ("Drag to set where the band begins.", false);
+        case Target::edgeHigh:   return above[(size_t) hover.band] >= 0 ? edge ("Drag to move the edge of both bands.", true) : edge ("Drag to set where the band ends.", false);
+        case Target::joint:      return "These bands are joined. Drag to move their edge, click to pull them apart; " + resets + "puts it in the middle of both.";
         case Target::plus:       return "Add a band here";
         case Target::listenLow:
-        case Target::listenHigh:
-        case Target::listenBar:  return "The range this band listens to. Drag it or its ends.";
+        case Target::listenHigh: return "An end of the range this band listens to. Drag it, or double-click to type its frequency; " + resets + "puts it where the band itself ends.";
+        case Target::listenBar:  return "The range this band listens to. Drag it or its ends; double-click to go back to the band's own range.";
         case Target::meter:      return "Output level. Click to reset the held value.";
         case Target::none: case Target::empty: case Target::body: break;
     }
@@ -1235,11 +1241,60 @@ void BandDisplay::letGo()
     touched.clear();
     drag = Drag::none;
     gainMoves = placeMoves = false;
-    edgeLower = edgeUpper = -1;
+    edge = {};
+}
+
+juce::RangedAudioParameter* BandDisplay::valueOf (const Hit& h) const
+{
+    if (h.band < 0) return nullptr;
+    switch (h.target)
+    {
+        case Target::pill:       return &proc.param (ids::band (h.band, "gain"));
+        case Target::edgeLow:    return &proc.param (ids::band (h.band, "low"));
+        case Target::edgeHigh:
+        case Target::joint:      return &proc.param (ids::band (h.band, "high"));
+        case Target::listenLow:  return &proc.param (ids::band (h.band, "sc_low"));
+        case Target::listenHigh: return &proc.param (ids::band (h.band, "sc_high"));
+        case Target::none: case Target::empty: case Target::body: case Target::plus: case Target::listenBar: case Target::meter: break;
+    }
+    return nullptr;
+}
+
+/** As one undo step, and no further than a drag goes. */
+void BandDisplay::setValueOf (const Hit& h, float v)
+{
+    if (! proc.isBandUsed (h.band)) return;             // (it can go while its value is typed)
+    if (h.target == Target::pill) actions.setValue (h.band, "gain", v, "Band gain");
+    else if (isEdge (h)) actions.moveEdge (edgeAt (h), v);
+    else actions.setListeningEnd (h.band, h.target == Target::listenHigh, v);
+    bubble.setTarget (0.0f);                            // it told the value from before
+    hover = { Target::none, -2 };
+}
+
+void BandDisplay::resetValueOf (const Hit& h)
+{
+    const auto s = proc.getBandSettings (h.band);
+    if (h.target == Target::listenBar) actions.listenToOwnRange (h.band);
+    else setValueOf (h, h.target == Target::pill ? 0.0f : isEdge (h) ? actions.getUsualPlace (edgeAt (h)) : h.target == Target::listenHigh ? s.highHz : s.lowHz);
+    clickSpent = true;                                  // the handle has gone from there: a quick second click is not for what is there now
+}
+
+void BandDisplay::typeValueOf (const Hit& h)
+{
+    const float x = h.target == Target::edgeLow ? bands[(size_t) h.band].low.current : bands[(size_t) h.band].high.current;
+    const auto at = h.target == Target::pill ? besidePill (h.band) : isEdge (h) ? juce::Point<float> (x, aboveLine (x))
+                                             : juce::Point<float> (h.target == Target::listenLow ? listenLow.current : listenHigh.current, listenY + 21.0f);
+    const auto area = juce::Rectangle<float> (66.0f, 20.0f).withCentre ({ juce::jlimit (37.0f, plotWidth - 33.0f, at.x), at.y });
+    auto& p = *valueOf (h);
+    valueEntry.open (*this, area.toNearestInt(), p.getText (p.getValue(), 32), [this, h, &p] (const juce::String& typed)
+    {
+        if (const auto v = st::params::readValue (p, typed)) setValueOf (h, p.convertFrom0to1 (*v));
+    });
 }
 
 void BandDisplay::mouseMove (const juce::MouseEvent& e)
 {
+    if (wheel.isResting (e)) return;                    // what the wheel turns moves away from under it
     pointer = e.position;
     setHover (hitAt (e.position));
 }
@@ -1266,15 +1321,15 @@ void BandDisplay::mouseDown (const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
     {
         const float hz = hzForX (e.position.x);
-        pressed = {};
-        if (b >= 0)
-        {
-            selectFromHere (b);
-            st::showMenu (createBandMenu (b, hz), nullptr, {}, true);
-        }
+        const auto h = std::exchange (pressed, {});
+        if (b < 0) return;
+        selectFromHere (b);
+        if (auto* p = valueOf (h)) st::showParameterMenu (*this, *p, [this, h] { resetValueOf (h); }, [&] (juce::PopupMenu& m) { addBandItems (m, b, hz); m.addSeparator(); });
+        else st::showMenu (createBandMenu (b, hz), this, {}, true);
         return;
     }
 
+    const bool quickReset = e.mods.isCommandDown() || e.mods.isAltDown();
     switch (pressed.target)
     {
         case Target::meter:
@@ -1294,7 +1349,7 @@ void BandDisplay::mouseDown (const juce::MouseEvent& e)
             selectFromHere (b);
             if (e.mods.isCommandDown())
             {
-                actions.setValue (b, "gain", 0.0f, "Band gain");
+                resetValueOf (pressed);
                 pressed = {};
                 break;
             }
@@ -1309,24 +1364,16 @@ void BandDisplay::mouseDown (const juce::MouseEvent& e)
         case Target::joint:
         case Target::edgeLow:
         case Target::edgeHigh:
-        {
-            edgeLower = pressed.target == Target::edgeLow ? -1 : b;
-            edgeUpper = pressed.target == Target::edgeLow ? b : above[(size_t) b];
-            if (edgeLower < 0 || edgeUpper < 0) selectFromHere (b);
-            const bool shared = edgeLower >= 0 && edgeUpper >= 0;
-            startLow = xForHz (edgeUpper >= 0 ? proc.getBandSettings (edgeUpper).lowHz : proc.getBandSettings (edgeLower).highHz);
-            const int under = shared || edgeUpper < 0 ? -1 : actions.neighbourBelow (edgeUpper), over = shared || edgeLower < 0 ? -1 : actions.neighbourAbove (edgeLower);
-            snapsLow = edgeLower < 0;
-            snapsHigh = edgeUpper < 0;
-            limitLow = edgeLower >= 0 ? proc.getBandSettings (edgeLower).lowHz * limits::minWidth : (under >= 0 ? proc.getBandSettings (under).highHz : limits::freqMin);
-            limitHigh = edgeUpper >= 0 ? juce::jmin (limits::freqMax, proc.getBandSettings (edgeUpper).highHz) / limits::minWidth
-                                       : (over >= 0 ? proc.getBandSettings (over).lowHz : limits::freqMax);
+            if (const auto here = edgeAt (pressed); here.lower < 0 || here.upper < 0) selectFromHere (b);
+            if (quickReset) { resetValueOf (pressed); pressed = {}; break; }
+            edge = edgeAt (pressed);
+            startLow = xForHz (edge.upper >= 0 ? proc.getBandSettings (edge.upper).lowHz : proc.getBandSettings (edge.lower).highHz);
             drag = Drag::edge;
             break;
-        }
         case Target::listenLow:
         case Target::listenHigh:
         case Target::listenBar:
+            if (quickReset) { resetValueOf (pressed); pressed = {}; break; }
             startLow = xForHz (proc.getBandSettings (b).scLowHz);
             startHigh = xForHz (proc.getBandSettings (b).scHighHz);
             drag = Drag::listen;
@@ -1406,15 +1453,15 @@ void BandDisplay::dragEdge (const juce::MouseEvent&)
     if (touched.empty())
     {
         if (std::abs (raw.x) <= 2.0f) return;
-        if (edgeLower >= 0) touch ("Move band edge", edgeLower, { "high" });
-        if (edgeUpper >= 0) touch ("Move band edge", edgeUpper, { "low" });
+        if (edge.lower >= 0) touch ("Move band edge", edge.lower, { "high" });
+        if (edge.upper >= 0) touch ("Move band edge", edge.upper, { "low" });
     }
-    const float x = startLow + travelled.x - origin.x, from = xForHz (limitLow), to = xForHz (limitHigh);
+    const float x = startLow + travelled.x - origin.x, from = xForHz (edge.from), to = xForHz (edge.to);
     float hz = hzForX (x);
-    if (x - from < (snapsLow ? snapPx : 0.0f)) hz = limitLow;
-    else if (to - x < (snapsHigh ? snapPx : 0.0f)) hz = limitHigh;
-    if (edgeLower >= 0) set (edgeLower, "high", hz);
-    if (edgeUpper >= 0) set (edgeUpper, "low", hz);
+    if (x - from < (edge.lower < 0 ? snapPx : 0.0f)) hz = edge.from;            // the neighbour's edge: it snaps to it
+    else if (to - x < (edge.upper < 0 ? snapPx : 0.0f)) hz = edge.to;
+    if (edge.lower >= 0) set (edge.lower, "high", hz);
+    if (edge.upper >= 0) set (edge.upper, "low", hz);
     showBubbleOnLine (st::params::formatHz (hz), xForHz (hz));
 }
 
@@ -1448,8 +1495,10 @@ void BandDisplay::dragListen (const juce::MouseEvent&)
 void BandDisplay::mouseUp (const juce::MouseEvent& e)
 {
     const bool clicked = drag == Drag::edge && touched.empty() && pressed.target == Target::joint;
+    const bool altClicked = drag == Drag::threshold && touched.empty() && raw.getDistanceFromOrigin() < 3.0f;
     const int lower = pressed.band;
     letGo();
+    if (altClicked) resetValueOf (pressed);
     pressed = {};
     if (clicked)
     {
@@ -1464,21 +1513,58 @@ void BandDisplay::mouseUp (const juce::MouseEvent& e)
 
 void BandDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (clickSpent || e.mods.isCommandDown() || e.mods.isAltDown() || e.mods.isPopupMenu()) return;
+    if (clickSpent || e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
     const auto h = hitAt (e.position);
-    if (h.target == Target::pill) { if (onTypeGain) onTypeGain (h.band); }
+    if (valueOf (h) != nullptr) typeValueOf (h);
+    else if (h.target == Target::listenBar) resetValueOf (h);
     else if (h.target == Target::empty) { addAt (hzForX (e.position.x)); clickSpent = true; }
 }
 
 void BandDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (! wheel.goesOn (e) || wheelBand < 0)
+    if (! wheel.goesOn (e) || wheelOn.band < 0)
     {
-        const auto h = hitAt (e.position);
-        wheelBand = h.target == Target::pill || h.target == Target::body || h.target == Target::edgeLow || h.target == Target::edgeHigh || h.target == Target::joint ? h.band : -1;
+        wheelOn = hitAt (e.position);
+        if (isEdge (wheelOn)) wheelEdge = edgeAt (wheelOn);
     }
-    if (wheelBand >= 0 && drag == Drag::none && proc.getBandSettings (wheelBand).used)
-        wheel.turn (proc.param (ids::band (wheelBand, "range")), &proc.undoManager, e, w);
+    if (wheelOn.band >= 0 && drag == Drag::none && proc.isBandUsed (wheelOn.band)) turnWheelOn (wheelOn, e, w);
+}
+
+void BandDisplay::turnWheelOn (const Hit& h, const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    const int b = h.band;
+    auto* um = &proc.undoManager;
+    const float steps = st::feel::wheelSteps (e, w);
+    if (isEdge (h))
+    {
+        // (as it was when the turn began: one that comes to touch its neighbour doesn't take that along)
+        auto& p = *valueOf (h);
+        if (! wheel.turnBy (p, um, steps, juce::Range<float> (wheelEdge.from, wheelEdge.to))) return;
+        if (wheelEdge.lower >= 0 && wheelEdge.upper >= 0 && proc.isBandUsed (wheelEdge.upper))
+        {
+            auto& other = proc.param (ids::band (wheelEdge.upper, "low"));
+            other.beginChangeGesture();
+            other.setValueNotifyingHost (p.getValue());
+            other.endChangeGesture();
+            st::gesture::nameStep (p, um);
+        }
+        const float hz = p.convertFrom0to1 (p.getValue());
+        showBubbleOnLine (st::params::formatHz (hz), xForHz (hz));
+    }
+    else if (h.target == Target::listenLow || h.target == Target::listenHigh)
+    {
+        const bool high = h.target == Target::listenHigh;
+        const auto s = proc.getBandSettings (b);
+        auto& p = *valueOf (h);
+        if (! wheel.turnBy (p, um, steps, high ? juce::Range<float> (s.scLowHz * limits::minWidth, limits::freqMax) : juce::Range<float> (limits::freqMin, s.scHighHz / limits::minWidth))) return;
+        const float hz = p.convertFrom0to1 (p.getValue());
+        showBubble (st::params::formatHz (hz), { xForHz (hz), listenY + 21.0f });
+    }
+    else if (h.target == Target::pill && e.mods.isCommandDown())
+    {
+        if (wheel.turnBy (*valueOf (h), um, steps)) showBubbleAtPill (dbText (proc.getBandSettings (b).gainDb), b);
+    }
+    else if (h.target == Target::pill || h.target == Target::body) wheel.turnBy (proc.param (ids::band (b, "range")), um, steps);
 }
 
 bool BandDisplay::keyPressed (const juce::KeyPress& key)
@@ -1498,6 +1584,13 @@ bool BandDisplay::keyPressed (const juce::KeyPress& key)
 //==============================================================================
 juce::PopupMenu BandDisplay::createBandMenu (int b, float hz)
 {
+    juce::PopupMenu menu;
+    addBandItems (menu, b, hz);
+    return menu;
+}
+
+void BandDisplay::addBandItems (juce::PopupMenu& menu, int b, float hz)
+{
     using Item = juce::PopupMenu::Item;
     const auto s = proc.getBandSettings (b);
     const juce::Component::SafePointer<BandDisplay> safe (this);
@@ -1506,7 +1599,7 @@ juce::PopupMenu BandDisplay::createBandMenu (int b, float hz)
         return [safe, b, suffix, on, name] { if (safe != nullptr) safe->actions.setValue (b, suffix, on ? 0.0f : 1.0f, name); };
     };
 
-    juce::PopupMenu menu, modes;
+    juce::PopupMenu modes;
     menu.addItem (Item ("Solo").setTicked (s.solo).setAction (toggle ("solo", s.solo, "Solo")));
     menu.addItem (Item ("Mute").setTicked (s.mute).setAction (toggle ("mute", s.mute, "Mute")));
     menu.addItem (Item ("Bypass").setTicked (s.bypass).setAction (toggle ("bypass", s.bypass, "Bypass")));
@@ -1538,7 +1631,6 @@ juce::PopupMenu BandDisplay::createBandMenu (int b, float hz)
         safe->actions.removeBand (b);
         if (safe->selected == b) safe->selectFromHere (-1);
     }));
-    return menu;
 }
 
 } // namespace stmb

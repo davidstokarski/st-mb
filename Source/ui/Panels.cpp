@@ -1,4 +1,5 @@
 #include "Panels.h"
+#include "BandActions.h"
 
 namespace stmb
 {
@@ -603,11 +604,6 @@ void BandPanel::tick (double dt)
     dial->tick (dt);
 }
 
-void BandPanel::typeGain()
-{
-    if (auto* k = getKnob ("gain")) k->showTextEntry();
-}
-
 st::ParameterControl* BandPanel::getControl (const juce::String& suffix) const
 {
     if (dial == nullptr) return nullptr;
@@ -666,10 +662,8 @@ void BandPanel::chooseRange (bool low)
     if (! open) return;
     controls.source->typeOver (param (low ? "sc_low" : "sc_high").getCurrentValueAsText(), [this, low, b = band] (const juce::String& typed)
     {
-        const auto own = proc.getBandSettings (b);
         auto& prm = proc.param (ids::band (b, low ? "sc_low" : "sc_high"));
-        const float hz = prm.getNormalisableRange().snapToLegalValue (st::params::parseHz (typed));
-        setPlain (prm, low ? juce::jmin (hz, own.scHighHz / limits::minWidth) : juce::jmax (hz, own.scLowHz * limits::minWidth));
+        if (const auto v = st::params::readValue (prm, typed)) BandActions (proc).setListeningEnd (b, ! low, prm.convertFrom0to1 (*v));
     });
 }
 
@@ -745,6 +739,8 @@ FooterBar::FooterBar (StMbProcessor& p)
       bypass (p.param (ids::bypass), &p.undoManager, "Bypass")
 {
     phase.setTooltip ("Zero Latency, or Linear Phase: no phase shift at the band edges, with latency");
+    phase.setTakesWheel (false);        // it changes the latency, as Oversampling does
+    quality.setTakesWheel (false);
     phase.buildMenu = [this] (int current) { return phaseMenu (current); };
     slope.setTooltip ("How steep the edges of the bands are");
     quality.setTooltip ("Oversampling: cleaner with very fast attack and release, more CPU");

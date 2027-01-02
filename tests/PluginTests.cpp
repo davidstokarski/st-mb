@@ -754,14 +754,25 @@ static test::Suite newInstance ("processor: new instance and old sessions", []
     setBand (*q, 1, "release", 60.0f);
     check (std::abs (q->getBandSettings (1).releaseMs - 60.0f) < 0.01f, "above 5 ms the released parameter is the release");
 
-    // Delta is no part of the sound
-    p->presets.loadPreset (3);
-    check (raw (*p, ids::delta) > 0.5f, "a preset leaves Delta on");
-    p->ab.toggle();
-    set (*p, ids::delta, 0.0f);
-    p->ab.toggle();
-    st::pumpMessages (0.01);
-    check (raw (*p, ids::delta) < 0.5f, "A / B leave it as it is");
+    // Delta and Bypass are no part of the sound
+    for (auto& id : { ids::delta, ids::bypass })
+    {
+        const auto name = p->param (id).getName (32);
+        set (*p, id, 1.0f);
+        p->presets.loadPreset (3);
+        check (raw (*p, id) > 0.5f, "a preset leaves " + name + " on");
+        p->ab.toggle();
+        st::pumpMessages (0.01);
+        set (*p, id, 0.0f);
+        p->ab.toggle();
+        st::pumpMessages (0.01);
+        check (raw (*p, id) < 0.5f, "A / B leave it as it is");
+        p->presets.loadPreset (2);
+        check (raw (*p, id) < 0.5f, "and a preset leaves it off");
+        p->ab.toggle();
+        st::pumpMessages (0.01);
+        check (raw (*p, id) < 0.5f, "also on the other side");
+    }
 });
 
 static test::Suite abSuite ("processor: A / B and undo", []

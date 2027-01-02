@@ -9,11 +9,13 @@ namespace stmb
     threads at the line, dotted range, edges with grips, joints and the + in the gaps, and the output meter.
 
     Gestures: click a pill or a band = select. Drag a pill up / down = gain, sideways = move the band (Shift fine, Alt =
-    threshold); double-click it = type the gain (onTypeGain), Cmd (Ctrl on Windows) click = gain back to 0. Drag an edge line
-    or grip = move that edge; close to a neighbour it snaps to it and joins. Joined bands share the edge: drag it to move
-    both, click its button to pull them apart. Click the + or double-click empty space = add a band; click empty space =
-    select none. Wheel over a band = range. Delete removes the selected band, Esc selects none. Right-click = menu.
-    Click the meter to reset its held value. */
+    threshold). Drag an edge line or grip = move that edge; close to a neighbour it snaps to it and joins. Joined bands share
+    the edge: drag it to move both, click its button to pull them apart. A pill (its gain), an edge and an end of the listening
+    range (their frequency) also answer like a knob: double-click = type the value, Cmd (Ctrl on Windows) or Alt click = reset,
+    right-click = the parameter's menu with the band's. The whole listening range has nothing to type: double-click resets it.
+    Click the + or double-click empty space = add a band; click empty space = select none. Wheel over a band = range, over a
+    pill with Cmd = gain, over an edge or an end of the listening range = its frequency. Right-click on a band = its menu.
+    Delete removes the selected band, Esc selects none. Click the meter to reset its held value. */
 class BandDisplay : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -22,8 +24,6 @@ public:
 
     /** The selection changed by a gesture in the display: a slot, or -1 for none. */
     std::function<void (int band)> onSelectionChanged;
-    /** Double-click on a band's pill: its gain wants to be typed. */
-    std::function<void (int band)> onTypeGain;
     void setSelectedBand (int band);
     int getSelectedBand() const noexcept { return selected; }
 
@@ -154,12 +154,13 @@ private:
     st::PointerTrail trail;                                  // what lies under the pointer stays there
     st::ValueDrag thresholdDrag;                             // the threshold doesn't: it turns like a knob
     float startLow = 0.0f, startHigh = 0.0f, startValue = 0.0f;   // x, x, dB
-    float limitLow = 0.0f, limitHigh = 0.0f;                 // Hz: how far a drag may go
-    bool snapsLow = false, snapsHigh = false;                // a limit is an edge to snap to
-    int edgeLower = -1, edgeUpper = -1;                      // the bands whose high / low edge is dragged
+    float limitLow = 0.0f, limitHigh = 0.0f;                 // Hz: how far a band may be dragged
+    BandActions::Edge edge;                                  // that is dragged
     std::vector<juce::RangedAudioParameter*> touched;        // parameters with an open host gesture
     st::WheelTurn wheel;
-    int wheelBand = -1;                                      // the band its turn began on
+    Hit wheelOn;                                             // what its turn began on, and the edge, if it is one
+    BandActions::Edge wheelEdge;
+    st::ValueEntry valueEntry;
 
     Hit hitAt (juce::Point<float>) const;
     void setHover (Hit);
@@ -167,12 +168,22 @@ private:
     void touch (const juce::String& stepName, int band, std::initializer_list<const char*> suffixes);
     void set (int band, const char* suffix, float plainValue);
     void letGo();
+    static bool isEdge (const Hit& h) noexcept { return h.target == Target::edgeLow || h.target == Target::edgeHigh || h.target == Target::joint; }
+    BandActions::Edge edgeAt (const Hit& h) const { return actions.getEdge (h.band, h.target != Target::edgeLow); }
+    juce::RangedAudioParameter* valueOf (const Hit&) const;  // the one value a handle stands for, or nullptr
+    void setValueOf (const Hit&, float plainValue);
+    void resetValueOf (const Hit&);
+    void typeValueOf (const Hit&);
+    void turnWheelOn (const Hit&, const juce::MouseEvent&, const juce::MouseWheelDetails&);
+    void addBandItems (juce::PopupMenu&, int band, float hz);
     void dragPill (const juce::MouseEvent&);
     void dragEdge (const juce::MouseEvent&);
     void dragListen (const juce::MouseEvent&);
     void showBubble (const juce::String&, juce::Point<float>);
     void showBubbleAtPill (const juce::String&, int band);
     void showBubbleOnLine (const juce::String&, float x);
+    juce::Point<float> besidePill (int band) const;
+    float aboveLine (float x) const { return juce::jmax (36.0f, getLineY (x) - 25.0f); }
     bool placeBubble();
     int addAt (float hz);
 

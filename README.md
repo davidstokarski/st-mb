@@ -32,7 +32,15 @@ or copy `ST MB.vst3` to `~/.vst3/`.
 A new instance is empty. Click the **+** on the line (or double-click empty space) to add a band. Drag its handle up or
 down for the gain and sideways to move the band, and drag an edge to make it wider or narrower. An edge that comes close
 to a neighbour snaps to it: the two bands are then joined and dragging that edge moves both; the button on it pulls them
-apart. Right-click a band for everything else, such as splitting it. Every band has:
+apart. Right-click a band for everything else, such as splitting it.
+
+The handles answer like knobs: double-click one to type its value (a pill's gain, an edge's frequency), Cmd-click (Ctrl-click on
+Windows and Linux) or Option-click (Alt-click) to reset it. A reset takes the gain back to 0 dB, makes the band two octaves wide from its
+other edge, or puts the edge of two joined bands in the middle of both. Option-drag (Alt-drag) a pill to set the threshold. The wheel
+over a band turns its Range, with Cmd (Ctrl) over a pill its gain, and over an edge its frequency. The ends of a custom listening range,
+at the top of the display, work like edges; they reset to the band's own.
+
+Every band has:
 
 | Control | What it does |
 |---|---|
@@ -53,12 +61,13 @@ apart. Right-click a band for everything else, such as splitting it. Every band 
 - **Slope** of the band edges: 12, 24 or 48 dB per octave.
 - **Oversampling**: off, 2x or 4x, for very fast attack and release times.
 - **In**, **Mix**, **Out** and **Bypass**. **Delta** plays only what the bands' dynamics take away or add, without their Gain and
-  without Out: click to switch it, or press and hold to listen until you let go. Solo and Mute work on it too; presets and A/B leave
-  it alone. Latency is reported to the host, and Mix and Bypass are aligned to it.
+  without Out: click to switch it, or press and hold to listen until you let go. Solo and Mute work on it too. Presets and A/B leave
+  Delta and Bypass as they are. Latency is reported to the host, and Mix and Bypass are aligned to it.
 - The display shows the spectrum in the colours of the bands, the gain line, and the live gain change of each band as
   threads between the line and where the level is at that moment.
 - Gestures, as everywhere in the family: drag to change, Shift to drag finely, the wheel for small steps (0.2 dB a notch),
-  double-click to type a value, Cmd-click (Ctrl-click on Windows) to reset, right-click for the menu.
+  double-click to type a value, Cmd-click (Ctrl-click on Windows and Linux) or Option-click (Alt-click) to reset, right-click for the
+  menu. In a menu the wheel goes to the next entry, but not in Phase and Oversampling, which change the latency.
 
 ## Presets
 

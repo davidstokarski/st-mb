@@ -31,7 +31,9 @@ Plugin-specific notes:
   to the last bit (`--only "sound of 0.1.8"`). `b<n>_release_fast` counts while `b<n>_release` is at its 5 ms
   (`st::Knob::setLowerRange`). New instances, Init and every added band link their channels by half; the default stays 100 %.
 - Gestures go by the shell's numbers (`ui/Gestures.h`): what lies under the pointer stays there (`st::PointerTrail`), everything else
-  turns like a knob (`st::ValueDrag`), the wheel is `st::WheelTurn`.
+  turns like a knob (`st::ValueDrag`), the wheel is `st::WheelTurn`. A pill, an edge and an end of the listening range each stand for one
+  value (`BandDisplay::valueOf`) that is typed, reset and turned there, and has its menu; how far an edge may go and where a reset puts
+  it is in `BandActions` (`getEdge`, `getUsualPlace`).
 - Processor (`Source/PluginProcessor.*`): the sound is processed in chunks of 64 samples with the parameters read before each.
   Changes of phase, oversampling or latency are noted by the parameter listener (it may run on the audio thread, so it
   posts nothing) and applied by a timer on the message thread: `applyPendingChanges`. `configLock` keeps that apart from

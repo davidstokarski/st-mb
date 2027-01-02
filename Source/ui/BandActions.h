@@ -40,6 +40,16 @@ struct BandActions
     int neighbourAbove (int band) const;
     int neighbourBelow (int band) const;
 
+    /** An edge of a band, which two joined bands share, and how far it may go: to the neighbour, and no band gets too narrow. */
+    struct Edge { int lower = -1, upper = -1; float from = 0.0f, to = 0.0f; };      // lower: the band whose high edge it is, or -1
+    Edge getEdge (int band, bool high) const;
+    void moveEdge (const Edge&, float hz);
+    /** Where a reset puts an edge: its band as wide as a new one, or the middle of two joined bands. */
+    float getUsualPlace (const Edge&) const;
+    /** One end of the range a band listens to (it stops before the other one), or both back to the band's own range. */
+    void setListeningEnd (int band, bool high, float hz);
+    void listenToOwnRange (int band);
+
     /** Sets one parameter of a band as a step of its own. */
     void setValue (int band, const juce::String& suffix, float plainValue, const juce::String& name);
     /** All settings of a band but its place (used, edges) as text for the clipboard, and back. */
