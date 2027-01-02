@@ -149,15 +149,16 @@ private:
     enum class Drag { none, pending, pill, threshold, edge, listen } drag = Drag::none;
     bool gainMoves = false, placeMoves = false;              // which ways a pill drag has taken up
     bool clickSpent = false;                                 // the first click already did something: no double-click from here
-    juce::Point<float> pointer { -1000.0f, -1000.0f }, lastDrag;
+    juce::Point<float> pointer { -1000.0f, -1000.0f }, pressedAt;
     juce::Point<float> travelled, raw, origin;               // of the drag: with Shift's slowness, without, and where each way began
+    st::PointerTrail trail;                                  // what lies under the pointer stays there
+    st::ValueDrag thresholdDrag;                             // the threshold doesn't: it turns like a knob
     float startLow = 0.0f, startHigh = 0.0f, startValue = 0.0f;   // x, x, dB
     float limitLow = 0.0f, limitHigh = 0.0f;                 // Hz: how far a drag may go
     bool snapsLow = false, snapsHigh = false;                // a limit is an edge to snap to
     int edgeLower = -1, edgeUpper = -1;                      // the bands whose high / low edge is dragged
     std::vector<juce::RangedAudioParameter*> touched;        // parameters with an open host gesture
-    double lastWheel = 0.0;
-    int wheelBand = -1;
+    st::WheelTurn wheel;
 
     Hit hitAt (juce::Point<float>) const;
     void setHover (Hit);

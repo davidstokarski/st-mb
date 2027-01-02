@@ -25,13 +25,13 @@ namespace
 
 //==============================================================================
 EasedKnob::EasedKnob (juce::RangedAudioParameter& p, juce::UndoManager* um, const juce::String& label, const BandInk& i)
-    : st::Knob (p, um, label), ink (i), shown (getNormalised())
+    : st::Knob (p, um, label), ink (i), shown (getDialPosition())
 {
 }
 
 void EasedKnob::ease (double dt)
 {
-    const float target = getNormalised();
+    const float target = getDialPosition();
     if (juce::exactlyEqual (shown, target)) return;
     shown += (target - shown) * (1.0f - std::exp (-valueSpeed * (float) dt));
     if (std::abs (target - shown) < 5.0e-4f) shown = target;
@@ -40,10 +40,10 @@ void EasedKnob::ease (double dt)
 
 void EasedKnob::mouseDrag (const juce::MouseEvent& e)
 {
-    const float before = getNormalised();
+    const float before = getDialPosition();
     st::Knob::mouseDrag (e);
-    shown += getNormalised() - before;   // a knob still gliding from a click or another band keeps gliding
-    if (std::abs (shown - getNormalised()) < 0.02f) shown = getNormalised();
+    shown += getDialPosition() - before;   // a knob still gliding from a click or another band keeps gliding
+    if (std::abs (shown - getDialPosition()) < 0.02f) shown = getDialPosition();
 }
 
 //==============================================================================
@@ -78,7 +78,7 @@ void PanelKnob::paint (juce::Graphics& g)
         style::strokeArc (g, centre, radius - 4.0f, fromCentre ? 0.0f : -style::knobTravel, angle, 2.24f);
 
     g.setColour (hot ? t.text : t.silkInk);
-    style::textOn (g, hot ? getParameter().getCurrentValueAsText() : caption, labelFont(), centre.x, centre.y + captionBaseline);
+    style::textOn (g, hot ? getValueText() : caption, labelFont(), centre.x, centre.y + captionBaseline);
 }
 
 //==============================================================================
@@ -459,19 +459,19 @@ void BandPanel::build()
     auto knob = [&] (const char* suffix, const char* label, const char* tip)
     {
         auto k = std::make_unique<PanelKnob> (param (suffix), um, label, ink, juce::String (suffix) == "gain");
-        const auto i = controls.knobs.size();
-        if (i < old.knobs.size()) k->setShown (old.knobs[i]->getShown());
         add (*k, tip);
         controls.knobs.push_back (std::move (k));
+        return controls.knobs.back().get();
     };
     knob ("range", "Range", "The most the band may change the level");
     knob ("ratio", "Ratio", "How strongly the level is changed past the threshold");
     knob ("knee", "Knee", "Width of the soft transition around the threshold");
-    knob ("link", "Link", "Stereo link: 100% = the same gain change for both channels");
+    knob ("link", "Link", "Stereo link: 100% = the same gain change for both channels")->getResetValue = [] { return limits::newBandLink; };      // as in a new band
     knob ("attack", "Attack", "How fast the gain change starts. Longer lets more of each hit through.");
-    knob ("release", "Release", "How fast the level comes back");
+    knob ("release", "Release", "How fast the level comes back")->setLowerRange (&param ("release_fast"));
     knob ("lookahead", "Lookahead", "Delays the sound so the band sees peaks coming (adds latency)");
     knob ("gain", "Gain", "Gain of the band after its dynamics (also the band's handle in the display)");
+    for (size_t i = 0; i < old.knobs.size(); ++i) controls.knobs[i]->setShown (old.knobs[i]->getShown());
 
     dial = std::make_unique<ThresholdDial> (proc, band, ink);
     if (oldDial != nullptr)
@@ -677,7 +677,7 @@ void BandPanel::chooseRange (bool low)
 namespace
 {
     constexpr float footerBaseline = 24.8f;
-    constexpr float footerDividers[] = { 134.4f, 275.2f, 426.4f, 588.8f, 939.2f };
+    constexpr float footerDividers[] = { 134.4f, 275.2f, 426.4f, 588.8f, 873.6f, 942.4f };
     juce::Font footerCaption() { return st::fonts::medium (14.0f); }
     juce::Font footerValue() { return st::fonts::semibold (14.0f); }
     constexpr float footerInset = 8.0f;   // room around a text that still takes the mouse
@@ -714,17 +714,22 @@ void FooterBar::Number::childBoundsChanged (juce::Component* child)
     if (child != nullptr && child->getBounds() != place) child->setBounds (place);
 }
 
-void FooterBar::BypassSwitch::paint (juce::Graphics& g)
+FooterBar::LightSwitch::LightSwitch (juce::RangedAudioParameter& p, juce::UndoManager* um, const juce::String& text) : st::ToggleChip (p, um, text), name (text)
+{
+    setFlatStyle (true);
+}
+
+void FooterBar::LightSwitch::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const float w = st::fonts::stringWidth (footerValue(), "Bypass"), x = (float) getWidth() * 0.5f;
+    const float w = st::fonts::stringWidth (footerValue(), name), x = (float) getWidth() * 0.5f;
     if (isOn())
     {
         g.setColour (t.accent);
         g.fillEllipse (juce::Rectangle<float> (4.8f, 4.8f).withCentre ({ x - w * 0.5f - 9.0f, 18.8f }));
     }
     g.setColour (isOn() ? t.accent.interpolatedWith (juce::Colours::white, 0.45f) : isMouseOver() ? t.text : t.silkInkQuiet);
-    style::textOn (g, "Bypass", footerValue(), x, footerBaseline - 1.0f);
+    style::textOn (g, name, footerValue(), x, footerBaseline - 1.0f);
 }
 
 //==============================================================================
@@ -736,6 +741,7 @@ FooterBar::FooterBar (StMbProcessor& p)
       input (p.param (ids::inputGain), &p.undoManager, "In"),
       mix (p.param (ids::mix), &p.undoManager, "Mix"),
       output (p.param (ids::outputGain), &p.undoManager, "Out"),
+      delta (p.param (ids::delta), &p.undoManager, "Delta"),
       bypass (p.param (ids::bypass), &p.undoManager, "Bypass")
 {
     phase.setTooltip ("Zero Latency, or Linear Phase: no phase shift at the band edges, with latency");
@@ -748,12 +754,14 @@ FooterBar::FooterBar (StMbProcessor& p)
     input.setTooltip ("Input gain");
     mix.setTooltip ("Blend of the untouched and the processed sound (latency aligned)");
     output.setTooltip ("Output gain");
+    delta.setPressAndHold (true);
+    delta.setTooltip ("Delta: hear only what the bands' dynamics take away or add, without Gain and Out. Click to switch it, or press and hold to listen until you let go.");
     bypass.setTooltip ("Bypass (latency compensated)");
     for (auto* c : getControls()) addAndMakeVisible (c);
     setAnalyzerMode (analyzerMode);
 }
 
-juce::Array<juce::Component*> FooterBar::getControls() { return { &phase, &slope, &quality, &analyzer, &input, &mix, &output, &bypass }; }
+juce::Array<juce::Component*> FooterBar::getControls() { return { &phase, &slope, &quality, &analyzer, &input, &mix, &output, &delta, &bypass }; }
 
 void FooterBar::setAnalyzerMode (int m)
 {
@@ -805,9 +813,10 @@ void FooterBar::resized()
     at (slope, 153.6f, 126);
     at (quality, 294.4f, 136);
     at (analyzer, 446.4f, 144);
-    at (input, 668.8f, 88);
-    at (mix, 758.4f, 88);
-    at (output, 848.0f, 92);
+    at (input, 608.8f, 88);
+    at (mix, 698.4f, 88);
+    at (output, 788.0f, 84);
+    delta.setBounds (876, 1, 66, getHeight() - 1);
     bypass.setBounds (944, 1, 90, getHeight() - 1);
 }
 

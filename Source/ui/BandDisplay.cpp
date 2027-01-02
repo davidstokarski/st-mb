@@ -1258,7 +1258,8 @@ void BandDisplay::mouseDown (const juce::MouseEvent& e)
     clickSpent = false;
     setHover (hitAt (e.position));
     pressed = hover;
-    lastDrag = e.position;
+    pressedAt = e.position;
+    trail.begin (e);
     travelled = raw = origin = {};
     const int b = pressed.band;
 
@@ -1298,7 +1299,12 @@ void BandDisplay::mouseDown (const juce::MouseEvent& e)
                 break;
             }
             drag = e.mods.isAltDown() ? Drag::threshold : Drag::pending;
-            startValue = e.mods.isAltDown() ? bands[(size_t) b].s.thresholdDb : proc.getBandSettings (b).gainDb;
+            startValue = proc.getBandSettings (b).gainDb;
+            if (drag == Drag::threshold)
+            {
+                auto& p = proc.param (ids::band (b, "threshold"));
+                thresholdDrag.begin (*this, e, p.getValue(), st::feel::pixelsFor (p));
+            }
             break;
         case Target::joint:
         case Target::edgeLow:
@@ -1333,19 +1339,18 @@ void BandDisplay::mouseDown (const juce::MouseEvent& e)
 void BandDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (drag == Drag::none) return;
-    const auto step = e.position - lastDrag;
-    lastDrag = pointer = e.position;
-    raw += step;
-    travelled += step * (e.mods.isShiftDown() ? 0.2f : 1.0f);
+    pointer = e.position;
+    raw = e.position - pressedAt;
+    travelled = trail.move (e);
 
     if (drag == Drag::pending || drag == Drag::pill) dragPill (e);
     else if (drag == Drag::edge) dragEdge (e);
     else if (drag == Drag::listen) dragListen (e);
-    else if (std::abs (raw.y) > 2.0f || ! touched.empty())
+    else if (const float at = thresholdDrag.move (e); std::abs (raw.y) > 2.0f || ! touched.empty())
     {
         const int b = pressed.band;
         touch ("Band threshold", b, { "threshold" });
-        set (b, "threshold", juce::jlimit (limits::thresholdMin, limits::thresholdMax, startValue - 0.2f * travelled.y));
+        set (b, "threshold", proc.param (ids::band (b, "threshold")).convertFrom0to1 (at));
         showBubbleAtPill ("Threshold " + dbText (proc.getBandSettings (b).thresholdDb, false), b);
     }
 }
@@ -1452,9 +1457,9 @@ void BandDisplay::mouseUp (const juce::MouseEvent& e)
         clickSpent = true;
     }
     bubble.setTarget (0.0f);
-    pointer = e.position;
+    if (thresholdDrag.isActive()) { pointer = pressedAt; thresholdDrag.end (e); } else pointer = e.position;
     hover = { Target::none, -2 };       // look afresh: things have moved under the pointer
-    setHover (getLocalBounds().toFloat().contains (e.position) ? hitAt (e.position) : Hit {});
+    setHover (getLocalBounds().toFloat().contains (pointer) ? hitAt (pointer) : Hit {});
 }
 
 void BandDisplay::mouseDoubleClick (const juce::MouseEvent& e)
@@ -1469,16 +1474,7 @@ void BandDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
 {
     const auto h = hitAt (e.position);
     if (h.band < 0 || drag != Drag::none || (h.target != Target::pill && h.target != Target::body && h.target != Target::edgeLow && h.target != Target::edgeHigh && h.target != Target::joint)) return;
-    const float turn = (std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
-    const double now = juce::Time::getMillisecondCounterHiRes();
-    if (now - lastWheel > 600.0 || wheelBand != h.band) actions.beginStep ("Band range");      // one turn of the wheel = one undo step
-    lastWheel = now;
-    wheelBand = h.band;
-    auto& p = proc.param (ids::band (h.band, "range"));
-    const float range = juce::jlimit (0.0f, limits::rangeMax, p.convertFrom0to1 (p.getValue()) + turn * (e.mods.isShiftDown() ? 1.0f : 6.0f));
-    p.beginChangeGesture();
-    p.setValueNotifyingHost (p.convertTo0to1 (range));
-    p.endChangeGesture();
+    wheel.turn (proc.param (ids::band (h.band, "range")), &proc.undoManager, e, w);
 }
 
 bool BandDisplay::keyPressed (const juce::KeyPress& key)

@@ -166,7 +166,7 @@ std::vector<st::CardView::KnobSpec> BandStrip::getKnobs() const
     auto band = [this] (const char* suffix) { return &proc.param (ids::band (selected, suffix)); };
     auto db = [] (float v) { return st::card::signedText (v); };
     return { { band ("threshold"), "Threshold", {}, false, db }, { band ("range"), "Range", {}, false, [] (float v) { return juce::String (v, 1) + " dB"; } }, { band ("attack"), "Attack" },
-             { band ("release"), "Release" }, { band ("ratio"), "Ratio" }, { band ("gain"), "Gain", {}, true, db } };
+             { band ("release"), "Release", {}, false, {}, {}, band ("release_fast") }, { band ("ratio"), "Ratio" }, { band ("gain"), "Gain", {}, true, db } };
 }
 
 void BandStrip::showModeMenu()

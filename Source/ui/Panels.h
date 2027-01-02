@@ -22,7 +22,7 @@ public:
     /** What is drawn now (0..1): handed on to the knob that takes this one's place when the band changes. */
     float getShown() const noexcept { return shown; }
     void setShown (float normalised) { shown = normalised; repaint(); }
-    void finishMotion() { setShown (getNormalised()); }
+    void finishMotion() { setShown (getDialPosition()); }
 
     void mouseDrag (const juce::MouseEvent&) override;
 
@@ -236,8 +236,8 @@ private:
 };
 
 //==============================================================================
-/** The strip at the bottom: text only. Phase, slope, oversampling, analyser on the left; in, mix, out, bypass on the
-    right. Texts start at a fixed place, so a longer value moves nothing else. */
+/** The strip at the bottom: text only. Phase, slope, oversampling, analyser on the left; in, mix, out, Delta,
+    bypass on the right. Texts start at a fixed place, so a longer value moves nothing else. */
 class FooterBar : public juce::Component
 {
 public:
@@ -277,17 +277,19 @@ private:
         juce::String value;
         void paintButton (juce::Graphics&, bool over, bool down) override;
     };
-    struct BypassSwitch : public st::ToggleChip
+    /** Plain text; a small light comes on in front of it. */
+    struct LightSwitch : public st::ToggleChip
     {
-        using st::ToggleChip::ToggleChip;
+        LightSwitch (juce::RangedAudioParameter&, juce::UndoManager*, const juce::String& text);
         void paint (juce::Graphics&) override;
+        const juce::String name;
     };
 
     StMbProcessor& proc;
     Menu phase, slope, quality;
     AnalyzerButton analyzer;
     Number input, mix, output;
-    BypassSwitch bypass;
+    LightSwitch delta, bypass;
     int analyzerMode = 3;
 };
 
