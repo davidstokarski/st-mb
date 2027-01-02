@@ -610,16 +610,16 @@ static test::Suite resting ("display wheel under a resting mouse", []
             test::setBand (w.p, b, "range", 4.0f);
             w.run();
             const auto before = values (w.p);
-            st::testing::turnWheel (*w.ed, w.d(), w.d().getPillBounds (b).getCentre(), 60, mods, [&w] { w.run (2); });
+            st::testing::turnWheel (w.d(), w.d().getPillBounds (b).getCentre(), 60, [&w] { st::pumpMessages (0.005); w.run (2); }, mods);
             check (close (w.band (b).rangeDb, 4.0f + way, 0.03f) && only (before, b), "60 notches on the pill of band " + juce::String (b + 1) + ": " + juce::String (w.band (b).rangeDb - 4.0f, 2) + " dB, all its own");
         }
 
     // the band goes while the wheel turns it
     const auto pill = w.d().getPillBounds (1).getCentre();
-    st::testing::turnWheel (*w.ed, w.d(), pill, 1, 0, [&w] { w.run (1); });
+    st::testing::turnWheel (w.d(), pill, 1, [&w] { st::pumpMessages (0.005); w.run (1); }, 0);
     test::setBand (w.p, 1, "used", 0);
     const float range = w.band (1).rangeDb;
-    st::testing::turnWheel (*w.ed, w.d(), pill, 5, 0, [&w] { w.run (1); });
+    st::testing::turnWheel (w.d(), pill, 5, [&w] { st::pumpMessages (0.005); w.run (1); }, 0);
     check (juce::exactlyEqual (w.band (1).rangeDb, range), "a band that has gone isn't turned");
     w.ed->removeFromDesktop();
 });
