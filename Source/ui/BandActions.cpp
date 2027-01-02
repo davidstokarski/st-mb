@@ -25,6 +25,8 @@ void BandActions::put (int band, const juce::String& suffix, float plainValue)
 
 void BandActions::beginStep (const juce::String& name)
 {
+    st::ValueEntry::closeAny();
+    st::WheelTurn::endAny();
     proc.apvts.copyState();     // writes pending values into the state
     proc.undoManager.beginNewTransaction (name);
 }
@@ -132,7 +134,7 @@ int BandActions::addBand (float hz)
         {
             if (suffix == "used") continue;
             auto& p = proc.param (ids::band (slot, suffix));
-            const float plain = suffix.endsWith ("low") ? lo : suffix.endsWith ("high") ? hi : p.convertFrom0to1 (p.getDefaultValue());
+            const float plain = suffix.endsWith ("low") ? lo : suffix.endsWith ("high") ? hi : suffix == "link" ? newBandLink : p.convertFrom0to1 (p.getDefaultValue());
             put (slot, suffix, plain);
         }
         put (slot, "used", 1.0f);
@@ -220,8 +222,8 @@ bool BandActions::pasteSettings (int band, const juce::String& text)
     beginStep ("Paste band settings");
     for (const auto& suffix : ids::bandSuffixes)
     {
-        if (suffix == "used" || suffix == "low" || suffix == "high" || ! xml->hasAttribute (suffix)) continue;
-        const auto v = (float) xml->getDoubleAttribute (suffix);
+        if (suffix == "used" || suffix == "low" || suffix == "high" || (! xml->hasAttribute (suffix) && suffix != "release_fast")) continue;
+        const auto v = (float) xml->getDoubleAttribute (suffix, releaseMin);     // (copied by 0.1.8: no release below 5 ms)
         const auto& range = proc.param (ids::band (band, suffix)).getNormalisableRange();
         if (std::isfinite (v)) put (band, suffix, juce::jlimit (range.start, range.end, v));
     }

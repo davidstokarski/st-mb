@@ -169,7 +169,12 @@ struct Engine::Impl
     bool delayFading = false;
 
     // ---- bands
-    struct Voice { BandShelves shelves; Ramp amount; bool on = false; Vec2 lastGain = pair (0.0); };
+    struct Voice
+    {
+        BandShelves shelves; Ramp amount; bool on = false; Vec2 lastGain = pair (0.0);
+        // Delta: the same without the band's fixed Gain
+        BandShelves own; bool ownRuns = false; Vec2 lastOwn = pair (0.0);
+    };
     struct Band
     {
         Detector detector;
@@ -190,6 +195,10 @@ struct Engine::Impl
         float lin[2][2][kSub * kMaxOs];
         float lastLin[2][2] { { 1.0f, 1.0f }, { 1.0f, 1.0f } };
         bool voiceOn[2] {};
+        // Delta: the same without the band's fixed Gain
+        float ownDb[2][kSub];
+        float ownLin[2][2][kSub * kMaxOs];
+        float lastOwnLin[2][2] {};
     };
     std::array<Band, kMaxBands> bands;
 
@@ -205,9 +214,11 @@ struct Engine::Impl
     LinearSplitter splitter;
 
     st::dsp::LinearSmoother inGain, outGain, mix, bypass;
+    Ramp delta;
+    bool deltaRuns = false;
 
     float osAudio[2][kSub * kMaxOs], osScratch[2][kSub * 2], wet[2][kSub * kMaxOs];
-    Vec2 lanes[kSub * kMaxOs], before[kSub * kMaxOs], heard[kSub * kMaxOs];
+    Vec2 lanes[kSub * kMaxOs], before[kSub * kMaxOs], heard[kSub * kMaxOs], ownLanes[kSub * kMaxOs];
 
     //==========================================================================
     void prepareAll()
@@ -333,6 +344,9 @@ struct Engine::Impl
         outGain.setTarget (outputGain);
         mix.setTarget (juce::jlimit (0.0f, 1.0f, settings.mix));
         bypass.setTarget (settings.bypass ? 1.0f : 0.0f);
+        if (starting) delta.snap (settings.delta); else delta.advance (settings.delta, (float) (n / (0.02 * rate)));
+        deltaRuns = delta.now > 0.0f || delta.before > 0.0f;
+        if (! deltaRuns) for (auto& b : bands) for (auto& v : b.voices) v.ownRuns = false;
 
         // ---- input (never pass on what would poison the filters)
         float x[2][kSub];
@@ -394,13 +408,16 @@ struct Engine::Impl
 
         // ---- output, bypass
         const int outputs = stereo ? 2 : 1;
-        if (bypass.isSmoothing() || outGain.isSmoothing() || bypass.getCurrent() > 0.0f)
+        if (bypass.isSmoothing() || outGain.isSmoothing() || bypass.getCurrent() > 0.0f || deltaRuns)
         {
+            float dl = delta.before;
+            const float dlStep = (delta.now - delta.before) / (float) n;
             float dry[2][kSub];
             for (size_t c = 0; c < 2; ++c) readBack (raw[c], dry[c], n, delays.audio + config.latency(), nextDelays.audio + config.latency());
             for (int i = 0; i < n; ++i)
             {
-                const float g = outGain.getNext(), b = bypass.getNext();
+                dl += dlStep;
+                const float made = outGain.getNext(), g = deltaRuns ? made + dl * (1.0f - made) : made, b = bypass.getNext();
                 for (int c = 0; c < outputs; ++c)
                 {
                     const float v = y[c][i] * g;
@@ -547,6 +564,7 @@ struct Engine::Impl
             readBack (band.change[0], band.db[0], n, delays.gain[b], nextDelays.gain[b]);
             readBack (band.change[1], band.db[1], n, delays.gain[b], nextDelays.gain[b]);
             readBack (band.fixed, fixed, n, delays.gain[b], nextDelays.gain[b]);
+            if (deltaRuns) for (size_t c = 0; c < 2; ++c) std::copy (band.db[c], band.db[c] + n, band.ownDb[c]);
             for (int i = 0; i < n; ++i) { band.db[0][i] += fixed[i]; band.db[1][i] += fixed[i]; }
 
             // ---- slope, channels or an opened side changed: fade a new voice in, the old one out
@@ -560,6 +578,7 @@ struct Engine::Impl
                 auto& voice = band.voices[(size_t) v];
                 voice.shelves.start (key);
                 voice.on = true;
+                voice.ownRuns = false;
                 voice.amount.snap (full);
                 voice.lastGain = pair (full ? 1.0e9 : 0.0);
                 band.lastLin[v][0] = band.lastLin[v][1] = 1.0f;
@@ -603,7 +622,7 @@ struct Engine::Impl
         const double toW = juce::MathConstants<double>::twoPi / (rate * os), top = 0.96 * juce::MathConstants<double>::pi;
 
         // nothing to do: no band, everything audible
-        bool idle = os == 1 && everything && ! starting && auditions[(size_t) audition].on && auditions[(size_t) audition].pass
+        bool idle = os == 1 && ! deltaRuns && everything && ! starting && auditions[(size_t) audition].on && auditions[(size_t) audition].pass
                     && auditions[(size_t) audition].amount.now >= 1.0f && ! auditions[(size_t) (1 - audition)].on;
         for (auto& band : bands) idle = idle && ! band.active;
         if (idle)
@@ -614,7 +633,8 @@ struct Engine::Impl
         }
 
         for (int i = 0; i < m; ++i) lanes[i] = pair (osAudio[0][i], osAudio[1][i]);
-        if (os > 1 || mix0 < 1.0f || mix1 < 1.0f) std::copy (lanes, lanes + m, before);
+        if (os > 1 || mix0 < 1.0f || mix1 < 1.0f || deltaRuns) std::copy (lanes, lanes + m, before);
+        if (deltaRuns) std::copy (lanes, lanes + m, ownLanes);
 
         for (size_t b = 0; b < kMaxBands; ++b)
         {
@@ -645,15 +665,23 @@ struct Engine::Impl
                     if (! voice.on) continue;
                     const float amount = voice.amount.before + (voice.amount.now - voice.amount.before) * (float) end / (float) n;
                     const auto channelsNow = (Channels) voice.shelves.getKey().channels;
-                    double g0 = amount * from[0], g1 = amount * from[1];
                     const bool midSide = channelsNow == Channels::mid || channelsNow == Channels::side;
-                    if (channelsNow == Channels::mid || channelsNow == Channels::left) g1 = 0.0;
-                    if (channelsNow == Channels::side || channelsNow == Channels::right) g0 = 0.0;
-                    const bool moving = edges || ! juce::exactlyEqual (g0, voice.lastGain[0]) || ! juce::exactlyEqual (g1, voice.lastGain[1]);
-                    if (midSide) for (int i = 0; i < count; ++i) v[i] = stmb::midSide (v[i]);
-                    voice.shelves.process (v, count, pair (g0, g1), lowW, highW, moving);
-                    if (midSide) for (int i = 0; i < count; ++i) v[i] = leftRight (v[i]);
-                    voice.lastGain = pair (g0, g1);
+                    auto filter = [&] (Vec2* x, BandShelves& shelves, double g0, double g1, Vec2& last)
+                    {
+                        if (channelsNow == Channels::mid || channelsNow == Channels::left) g1 = 0.0;
+                        if (channelsNow == Channels::side || channelsNow == Channels::right) g0 = 0.0;
+                        const bool moving = edges || ! juce::exactlyEqual (g0, last[0]) || ! juce::exactlyEqual (g1, last[1]);
+                        if (midSide) for (int i = 0; i < count; ++i) x[i] = stmb::midSide (x[i]);
+                        shelves.process (x, count, pair (g0, g1), lowW, highW, moving);
+                        if (midSide) for (int i = 0; i < count; ++i) x[i] = leftRight (x[i]);
+                        last = pair (g0, g1);
+                    };
+                    if (deltaRuns)
+                    {
+                        if (! std::exchange (voice.ownRuns, true)) { voice.own = voice.shelves; voice.lastOwn = voice.lastGain; }
+                        filter (ownLanes + at * os, voice.own, amount * band.ownDb[0][end - 1], amount * band.ownDb[1][end - 1], voice.lastOwn);
+                    }
+                    filter (v, voice.shelves, amount * from[0], amount * from[1], voice.lastGain);
                 }
                 at = end;
             }
@@ -666,7 +694,20 @@ struct Engine::Impl
             for (int i = 0; i < m; ++i) { g += step; lanes[i] = before[i] + g * (lanes[i] - before[i]); }
         }
 
+        if (deltaRuns)
+        {
+            const double step = (double) (delta.now - delta.before) / m, mixStep = (double) (mix1 - mix0) / m;
+            double dl = delta.before, g = mix0;
+            for (int i = 0; i < m; ++i)
+            {
+                dl += step;
+                g += mixStep;
+                lanes[i] = (1.0 - dl) * lanes[i] + dl * g * (before[i] - ownLanes[i]);
+            }
+        }
+
         listen (n, m, keep0, keep1, starting);
+        if (deltaRuns) { keep0 *= 1.0f - delta.before; keep1 *= 1.0f - delta.now; }      // (it has nothing of the plain signal)
 
         const double dk = (double) (keep1 - keep0) / m;
         double k = keep0;
@@ -741,8 +782,8 @@ struct Engine::Impl
             else { bands[b].solo.advance (solo, ramp); bands[b].mute.advance (mute, ramp); }
         }
         if (starting) anySolo.snap (any); else anySolo.advance (any, ramp);
-        keep0 = 1.0f - anySolo.before;
-        keep1 = 1.0f - anySolo.now;
+        keep0 = (1.0f - anySolo.before) * (1.0f - delta.before);
+        keep1 = (1.0f - anySolo.now) * (1.0f - delta.now);
 
         // ---- linear gains at the high rate, one set per voice
         for (auto& band : bands)
@@ -755,21 +796,31 @@ struct Engine::Impl
                 if (! voice.on) continue;
                 const float da = (voice.amount.now - voice.amount.before) / (float) n;
                 bool unity = true;
-                for (int c = 0; c < 2; ++c)
+                auto toLinear = [&] (const float (&from)[2][kSub], float (&to)[2][kSub * kMaxOs], float (&lasts)[2])
                 {
-                    float a = voice.amount.before, last = band.lastLin[v][c];
-                    float* out = band.lin[v][c];
-                    for (int i = 0; i < n; ++i)
+                    for (int c = 0; c < 2; ++c)
                     {
-                        a += da;
-                        const float db = a * band.db[c][i];
-                        const float g = juce::exactlyEqual (db, 0.0f) ? 1.0f : st::dsp::fastDbToGain (db);
-                        unity = unity && juce::exactlyEqual (g, 1.0f) && juce::exactlyEqual (last, 1.0f);
-                        const float step = (g - last) / (float) os;
-                        for (int j = 1; j < os; ++j) { last += step; *out++ = last; }
-                        *out++ = last = g;
+                        float a = voice.amount.before, last = lasts[c];
+                        float* out = to[c];
+                        for (int i = 0; i < n; ++i)
+                        {
+                            a += da;
+                            const float db = a * from[c][i];
+                            const float g = juce::exactlyEqual (db, 0.0f) ? 1.0f : st::dsp::fastDbToGain (db);
+                            unity = unity && juce::exactlyEqual (g, 1.0f) && juce::exactlyEqual (last, 1.0f);
+                            const float step = (g - last) / (float) os;
+                            for (int j = 1; j < os; ++j) { last += step; *out++ = last; }
+                            *out++ = last = g;
+                        }
+                        lasts[c] = last;
                     }
-                    band.lastLin[v][c] = last;
+                };
+                toLinear (band.db, band.lin[v], band.lastLin[v]);
+                if (deltaRuns)
+                {
+                    if (! std::exchange (voice.ownRuns, true))
+                        for (int c = 0; c < 2; ++c) band.lastOwnLin[v][c] = st::dsp::fastDbToGain (voice.amount.before * band.ownDb[c][0]);
+                    toLinear (band.ownDb, band.ownLin[v], band.lastOwnLin[v]);
                 }
                 band.voiceOn[v] = ! unity;
             }
@@ -787,7 +838,8 @@ struct Engine::Impl
         }
     }
 
-    /** wet += weight * (audible * (range + mix * (worked range - range)) - keep * range), for every region. */
+    /** wet += weight * (audible * (range + mix * (worked range - range)) - keep * range), for every region; with Delta
+        audible * mix * (range - range worked without Gain) instead of the audible part. */
     void addRegions (const LinearSplitter::View& view, int at, int n, int m, float mix0, float mix1, float keep0, float keep1) noexcept
     {
         auto along = [at, m] (float a, float b, int i) { return a + (b - a) * (float) (at + i) / (float) m; };
@@ -807,40 +859,62 @@ struct Engine::Impl
             }
             const float heard0 = open0 * (1.0f - anySolo.before * (1.0f - solo0)), heard1 = open1 * (1.0f - anySolo.now * (1.0f - solo1));
             const bool plain = juce::exactlyEqual (heard0, keep0) && juce::exactlyEqual (heard1, keep1);
-            if (! worked && plain) continue;
+            if (! worked && plain && ! deltaRuns) continue;
 
             const float* inL = view.signal (region, 0);
             const float* inR = view.signal (region, 1);
             std::copy (inL, inL + n, l);
             std::copy (inR, inR + n, r);
-            for (int b = 0; b < kMaxBands && worked; ++b)
-            {
-                if ((mask >> b & 1) == 0) continue;
-                const auto& band = bands[(size_t) b];
-                for (int v = 0; v < 2; ++v)
-                {
-                    if (! band.voiceOn[v]) continue;
-                    const float* g0 = band.lin[v][0] + at;
-                    const float* g1 = band.lin[v][1] + at;
-                    switch ((Channels) band.voices[(size_t) v].shelves.getKey().channels)
-                    {
-                        case Channels::stereo: for (int i = 0; i < n; ++i) { l[i] *= g0[i]; r[i] *= g1[i]; } break;
-                        case Channels::left:   for (int i = 0; i < n; ++i) l[i] *= g0[i]; break;
-                        case Channels::right:  for (int i = 0; i < n; ++i) r[i] *= g1[i]; break;
-                        case Channels::mid:    for (int i = 0; i < n; ++i) { const float d = 0.5f * (g0[i] - 1.0f) * (l[i] + r[i]); l[i] += d; r[i] += d; } break;
-                        case Channels::side:   for (int i = 0; i < n; ++i) { const float d = 0.5f * (g1[i] - 1.0f) * (l[i] - r[i]); l[i] += d; r[i] -= d; } break;
-                    }
-                }
-            }
+            if (worked) work (mask, &Band::lin, at, n, l, r);
 
             float weight = view.from, mx = along (mix0, mix1, 0), hr = along (heard0, heard1, 0), kp = along (keep0, keep1, 0);
             const float dm = (mix1 - mix0) / (float) m, dh = (heard1 - heard0) / (float) m, dk = (keep1 - keep0) / (float) m;
+            if (deltaRuns)
+            {
+                float ownL[kSub * kMaxOs], ownR[kSub * kMaxOs];
+                std::copy (inL, inL + n, ownL);
+                std::copy (inR, inR + n, ownR);
+                if (worked) work (mask, &Band::ownLin, at, n, ownL, ownR);
+                float dl = along (delta.before, delta.now, 0);
+                const float ddl = (delta.now - delta.before) / (float) m;
+                for (int i = 0; i < n; ++i)
+                {
+                    weight += view.step; mx += dm; hr += dh; kp += dk; dl += ddl;
+                    wet[0][at + i] += weight * (hr * ((1.0f - dl) * (inL[i] + mx * (l[i] - inL[i])) + dl * mx * (inL[i] - ownL[i])) - kp * inL[i]);
+                    wet[1][at + i] += weight * (hr * ((1.0f - dl) * (inR[i] + mx * (r[i] - inR[i])) + dl * mx * (inR[i] - ownR[i])) - kp * inR[i]);
+                }
+                continue;
+            }
             for (int i = 0; i < n; ++i)
             {
                 weight += view.step; mx += dm; hr += dh; kp += dk;
                 const float own = hr - kp, changed = hr * mx;
                 wet[0][at + i] += weight * (own * inL[i] + changed * (l[i] - inL[i]));
                 wet[1][at + i] += weight * (own * inR[i] + changed * (r[i] - inR[i]));
+            }
+        }
+    }
+
+    /** One region through the gains (lin or ownLin) of all bands that reach into it. */
+    void work (int mask, float (Band::*gains)[2][2][kSub * kMaxOs], int at, int n, float* l, float* r) const noexcept
+    {
+        for (int b = 0; b < kMaxBands; ++b)
+        {
+            if ((mask >> b & 1) == 0) continue;
+            const auto& band = bands[(size_t) b];
+            for (int v = 0; v < 2; ++v)
+            {
+                if (! band.voiceOn[v]) continue;
+                const float* g0 = (band.*gains)[v][0] + at;
+                const float* g1 = (band.*gains)[v][1] + at;
+                switch ((Channels) band.voices[(size_t) v].shelves.getKey().channels)
+                {
+                    case Channels::stereo: for (int i = 0; i < n; ++i) { l[i] *= g0[i]; r[i] *= g1[i]; } break;
+                    case Channels::left:   for (int i = 0; i < n; ++i) l[i] *= g0[i]; break;
+                    case Channels::right:  for (int i = 0; i < n; ++i) r[i] *= g1[i]; break;
+                    case Channels::mid:    for (int i = 0; i < n; ++i) { const float d = 0.5f * (g0[i] - 1.0f) * (l[i] + r[i]); l[i] += d; r[i] += d; } break;
+                    case Channels::side:   for (int i = 0; i < n; ++i) { const float d = 0.5f * (g1[i] - 1.0f) * (l[i] - r[i]); l[i] += d; r[i] -= d; } break;
+                }
             }
         }
     }

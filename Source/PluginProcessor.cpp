@@ -46,7 +46,7 @@ void StMbProcessor::Refs::bind (juce::AudioProcessorValueTreeState& s)
     inGain.bind (s, ids::inputGain);   outGain.bind (s, ids::outputGain);
     mix.bind (s, ids::mix);            phase.bind (s, ids::phase);
     slope.bind (s, ids::slope);        quality.bind (s, ids::quality);
-    bypass.bind (s, ids::bypass);
+    bypass.bind (s, ids::bypass);      delta.bind (s, ids::delta);
     for (int i = 0; i < kMaxBands; ++i)
     {
         auto& b = bands[(size_t) i];
@@ -56,7 +56,7 @@ void StMbProcessor::Refs::bind (juce::AudioProcessorValueTreeState& s)
         to (b.range, "range");         to (b.ratio, "ratio");         to (b.knee, "knee");          to (b.attack, "attack");
         to (b.release, "release");     to (b.autoRelease, "auto_release"); to (b.lookahead, "lookahead"); to (b.gain, "gain");
         to (b.link, "link");           to (b.chan, "chan");           to (b.source, "sc_source");   to (b.scLow, "sc_low");
-        to (b.scHigh, "sc_high");
+        to (b.scHigh, "sc_high");      to (b.releaseFast, "release_fast");
     }
 }
 
@@ -78,6 +78,21 @@ StMbProcessor::StMbProcessor()
     registerFactoryPresets (presets);
     stmb::style::applyTheme();
     st::Knob::setDoubleClickEntersValue (true);    // double-click types a value, Cmd-click resets
+
+    // In a new instance the bands link their channels by half. The default is all the way, for sessions from before. Nobody has
+    // changed anything by that: it is no undo step, and Init isn't modified.
+    for (int b = 0; b < kMaxBands; ++b)
+    {
+        auto& link = param (ids::band (b, "link"));
+        link.setValueNotifyingHost (link.convertTo0to1 (limits::newBandLink));
+    }
+    apvts.copyState();   // (takes the values into the state now, not with the timer)
+    undoManager.clearUndoHistory();
+    std::vector<float> fresh;
+    for (auto* p : getParameters()) fresh.push_back (p->getValue());
+    presets.slotRestored (fresh);
+    // listening to what the bands take away is no part of the sound: presets and A/B leave it alone
+    presets.keepParameters = ab.keepParameters = { ids::delta };
     for (auto& id : latencyParameters()) apvts.addParameterListener (id, this);
     startTimerHz (kPendingChangeHz);
 }
@@ -117,6 +132,7 @@ BandSettings StMbProcessor::getBandSettings (int i) const noexcept
     s.thresholdDb = value (b.threshold); s.rangeDb = value (b.range);
     s.ratio = value (b.ratio);          s.kneeDb = value (b.knee);
     s.attackMs = value (b.attack);      s.releaseMs = value (b.release);
+    if (s.releaseMs < limits::releaseMin + 0.005f) s.releaseMs = value (b.releaseFast);
     s.autoRelease = b.autoRelease.getBool();
     s.lookaheadMs = value (b.lookahead); s.gainDb = value (b.gain);
     s.link = value (b.link) * 0.01f;
@@ -152,6 +168,7 @@ void StMbProcessor::readCommon (EngineSettings& s) const noexcept
     s.outputDb = value (refs.outGain);
     s.mix = value (refs.mix) * 0.01f;
     s.slope = (int) getSlope();
+    s.delta = refs.delta.getBool();
     s.bypass = refs.bypass.getBool();
 }
 
@@ -265,6 +282,13 @@ void StMbProcessor::stateRestored()
 {
     repairParameters();   // presets, too, are files that can be broken
     applyPendingChanges();
+}
+
+void StMbProcessor::prepareState (juce::ValueTree& state, const juce::ValueTree& saved, Origin origin) const
+{
+    if (origin != Origin::factoryPreset || st::PresetManager::getNameIn (saved) != "Init") return;
+    for (int b = 0; b < kMaxBands; ++b)
+        if (auto p = state.getChildWithProperty ("id", ids::band (b, "link")); p.isValid()) p.setProperty ("value", limits::newBandLink, nullptr);
 }
 
 void StMbProcessor::repairParameters()

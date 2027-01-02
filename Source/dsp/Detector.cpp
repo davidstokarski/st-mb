@@ -103,7 +103,8 @@ void Detector::setSettings (const BandSettings& b, int filterOrder, bool snap) n
     {
         attack = coefficient (b.attackMs, fs);
         release = coefficient (b.releaseMs, fs);
-        fastRelease = coefficient (juce::jmax (10.0f, b.releaseMs * 0.35f), fs);
+        // (not below 10 ms, but for a release below 5 ms, which comes down to it from there)
+        fastRelease = coefficient (juce::jmax (b.releaseMs < limits::releaseMin ? juce::jmin (10.0f, b.releaseMs * 2.0f) : 10.0f, b.releaseMs * 0.35f), fs);
         slowAttack = coefficient (juce::jlimit (150.0f, 1500.0f, b.releaseMs * 10.0f), fs);
         slowRelease = coefficient (b.releaseMs * 3.0f, fs);
     }

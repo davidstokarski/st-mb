@@ -26,6 +26,7 @@ struct EngineSettings
     std::array<BandSettings, kMaxBands> bands;
     float inputDb = 0.0f, outputDb = 0.0f, mix = 1.0f;   // mix 0..1
     int slope = (int) Slope::db24;
+    bool delta = false;                                  // output what the bands' dynamics take away (or, turned over, add)
     bool bypass = false;
 
     ST_EQUAL_IF_ALL_MEMBERS_ARE (EngineSettings)
@@ -33,13 +34,16 @@ struct EngineSettings
 
 /** ST MB's whole signal path, independent of AudioProcessor (offline testable).
 
-    input gain -> lookahead delay -> bands -> mix -> solo / mute -> output gain -> bypass. Every band has a Detector that
+    input gain -> lookahead delay -> bands -> mix -> Delta -> solo / mute -> output gain -> bypass. Every band has a Detector that
     hears the input (or the side chain) and writes its gain change into a short history; the audio reads it with the delay
     that makes the band's lookahead right.
       - Zero Latency: each band is a pair of shelves in series (BandShelves), so nothing is split and nothing is added up.
       - Linear Phase: LinearSplitter cuts the bands' ranges out, and output = delayed input + sum of (gain - 1) * range.
     With oversampling only the *change* of the signal goes through the resamplers; the signal itself is just delayed. The
     factor is held back where the rate would pass 400 kHz (4x works as 2x at 176.4 and 192 kHz).
+
+    Delta is mix * (input - bands without their fixed Gain), and has no output gain. It runs beside the sound while it is on,
+    with filters of its own; while it is off everything is as if it weren't there.
 
     Bands sit anywhere in the spectrum, with or without gaps; what no band covers passes untouched. With no band used (or
     all gains at 0 dB) the output equals the delayed input.

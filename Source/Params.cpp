@@ -44,7 +44,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         g->addChild (makeFloat (id ("ratio"), n + "Ratio", skewed (1.0f, 100.0f, 6.0f, 0.01f), 4.0f, ratioAttributes()));
         g->addChild (makeFloat (id ("knee"), n + "Knee", linear (0.0f, 36.0f, 0.01f), 6.0f, dbAttributes()));
         g->addChild (makeFloat (id ("attack"), n + "Attack", skewed (0.05f, 250.0f, 10.0f, 0.001f), 10.0f, msAttributes()));
-        g->addChild (makeFloat (id ("release"), n + "Release", skewed (5.0f, 2500.0f, 150.0f, 0.01f), 120.0f, msAttributes()));
+        g->addChild (makeFloat (id ("release"), n + "Release", skewed (limits::releaseMin, 2500.0f, 150.0f, 0.01f), 120.0f, msAttributes()));
         g->addChild (makeBool (id ("auto_release"), n + "Auto Release", false));
         g->addChild (makeFloat (id ("lookahead"), n + "Lookahead", linear (0.0f, limits::lookaheadMaxMs, 0.01f), 0.0f, msAttributes()));
         g->addChild (makeFloat (id ("gain"), n + "Gain", linear (-limits::gainMax, limits::gainMax, 0.01f), 0.0f, dbAttributes()));
@@ -55,6 +55,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         g->addChild (makeFloat (id ("sc_high"), n + "Listen High", logarithmic (limits::freqMin, limits::freqMax), 1200.0f, hzAttributes()));
         layout.add (std::move (g));
     }
+
+    // Added after 0.1.8. Only ever add below, with a higher hint for every release. A session from before doesn't have them: their
+    // defaults are its sound.
+    for (int b = 0; b < kMaxBands; ++b)
+        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { ids::band (b, "release_fast"), 2 }, "Band " + juce::String (b + 1) + " Release Below 5 ms",
+                                                                 logarithmic (0.1f, limits::releaseMin), limits::releaseMin, msAttributes()));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ids::delta, 2 }, "Delta", false));
     return layout;
 }
 

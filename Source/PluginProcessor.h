@@ -24,6 +24,7 @@ public:
 
     void setStateInformation (const void*, int) override;
     void stateRestored() override;
+    void prepareState (juce::ValueTree& state, const juce::ValueTree& saved, Origin) const override;
 
     bool hasEditor() const override { return true; }
     juce::AudioProcessorEditor* createEditor() override;
@@ -52,10 +53,10 @@ private:
         struct Band
         {
             st::params::Ref used, bypass, solo, mute, low, high, mode, threshold, range, ratio, knee, attack, release,
-                            autoRelease, lookahead, gain, link, chan, source, scLow, scHigh;
+                            autoRelease, lookahead, gain, link, chan, source, scLow, scHigh, releaseFast;
         };
         std::array<Band, stmb::kMaxBands> bands;
-        st::params::Ref inGain, outGain, mix, phase, slope, quality, bypass;
+        st::params::Ref inGain, outGain, mix, phase, slope, quality, bypass, delta;
         void bind (juce::AudioProcessorValueTreeState&);
     } refs;
     std::atomic<bool> prepared { false }, changePending { false }, resetWanted { false };

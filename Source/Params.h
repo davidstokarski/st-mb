@@ -16,11 +16,13 @@ namespace ids
     inline const juce::String slope      = "slope";
     inline const juce::String quality    = "oversampling";
     inline const juce::String bypass     = "bypass";
+    inline const juce::String delta      = "delta";            // listening, not sound: presets and A/B leave it alone
 
     // Per band: "b<n>_<suffix>", n = 1..8
     inline const juce::StringArray bandSuffixes {
         "used", "bypass", "solo", "mute", "low", "high", "mode", "threshold", "range", "ratio", "knee",
-        "attack", "release", "auto_release", "lookahead", "gain", "link", "chan", "sc_source", "sc_low", "sc_high"
+        "attack", "release", "auto_release", "lookahead", "gain", "link", "chan", "sc_source", "sc_low", "sc_high",
+        "release_fast"      // after 0.1.8
     };
     inline juce::String band (int b, const juce::String& suffix) { return "b" + juce::String (b + 1) + "_" + suffix; }
 }
@@ -31,6 +33,8 @@ namespace limits
     constexpr float freqMin = 20.0f, freqMax = 20000.0f;   // a low edge at freqMin / high edge at freqMax is open (no filter there)
     constexpr float minWidth = 1.12f;                      // high / low: the narrowest band
     constexpr float thresholdMin = -60.0f, thresholdMax = 0.0f;
+    constexpr float releaseMin = 5.0f;                     // where `release` ends, and release_fast goes on
+    constexpr float newBandLink = 50.0f;                   // % in a new instance; the default stays 100 for sessions
     constexpr float ratioInfinite = 99.5f;                 // ratio >= this = infinity
     constexpr float rangeMax = 36.0f;
     constexpr float lookaheadMaxMs = 20.0f;
