@@ -85,6 +85,12 @@ namespace
                 e.selectBand (-1);
                 for (int i = 0; i < 4; ++i) e.stepFrame (1.0 / 60.0);
             });
+            add ("panel_delta", [] (StMbProcessor& p) { selected (p, { { "release", 5 }, { "release_fast", 0.8f } }); test::set (p, ids::delta, 1); test::set (p, ids::outputGain, -12.5f); }, [] (StMbEditor& e)
+            {
+                auto* k = e.getPanel().getKnob ("release");
+                k->mouseEnter (st::testing::mouseEvent (*k, k->getLocalBounds().getCentre().toFloat()));
+            });
+            add ("panel_delta_small", [] (StMbProcessor& p) { test::designState (p); test::set (p, ids::delta, 1); test::set (p, ids::bypass, 1); test::set (p, ids::inputGain, -12.5f); }, {}, 0.75f);
             add ("panel_small", test::designState, {}, 0.75f);
         }
     } registerShots;

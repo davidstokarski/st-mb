@@ -44,7 +44,7 @@ namespace
         double peak = 0;
         int last = -1;
         const int every = 64 + (int) (seed % 5) * 200;
-        const auto y = r.run (x, [&] (int at) { if (at / every != last) { last = at / every; r.s = wild (g, false); } }, &x);
+        const auto y = r.run (x, [&] (int at) { if (at / every != last) { last = at / every; r.s = wild (g, false); r.s.delta = last % 4 == 3; r.s.bands[0].releaseMs = last % 3 == 0 ? 0.1f : r.s.bands[0].releaseMs; } }, &x);
         for (size_t i = 0; i < y.size(); ++i) { finite = finite && std::isfinite (y.l[i]) && std::isfinite (y.r[i]); peak = std::max (peak, (double) std::max (std::abs (y.l[i]), std::abs (y.r[i]))); }
         // 8 overlapping bands of up to +9 dB and +24 dB of in and out gain: +96 dB is what the settings can ask for
         const auto label = juce::String (name (phase, q)) + " " + num (fs, 0) + " block " + juce::String (block) + " seed " + juce::String ((int) seed);
@@ -147,7 +147,7 @@ static test::Suite allocation ("dsp no allocation", []
             r.prepare (phase, q);
             juce::AudioBuffer<float> b (2, 64);
             std::vector<EngineSettings> all;
-            for (int i = 0; i < 60; ++i) all.push_back (wild (g, true));
+            for (int i = 0; i < 60; ++i) { all.push_back (wild (g, true)); all.back().delta = i % 3 == 2; }
             allocations = 0;
             for (int i = 0; i < 3000; ++i)
             {

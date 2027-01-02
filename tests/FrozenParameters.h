@@ -25,6 +25,14 @@ inline const Row global[] = {
     { "bypass", "Bypass", 0.0f, 0.0f, 1.0f, 0.0f, "off|on" },
 };
 
+/** Added after 0.1.8, behind all of the above: first `later` for each band 1..8, then `laterGlobal`. */
+inline const Row later[] = {
+    { "release_fast", "Release Below 5 ms", 0.1f, 0.7071f, 5.0f, 5.0f, "" },
+};
+inline const Row laterGlobal[] = {
+    { "delta", "Delta", 0.0f, 0.0f, 1.0f, 0.0f, "off|on" },
+};
+
 /** For each band 1..8: the ID has the prefix "b<n>_", the name "Band <n> ". */
 inline const Row band[] = {
     { "used", "Used", 0.0f, 0.0f, 1.0f, 0.0f, "off|on" },

@@ -208,12 +208,12 @@ static test::Suite gestures ("panel gestures", []
         k->getParameter().setValueNotifyingHost (0.5f);
         const auto from = middle (*k);
         k->mouseDown (st::testing::mouseEvent (*k, from));
-        k->mouseDrag (st::testing::mouseEvent (*k, from.translated (0.0f, -24.0f), 1, mods));
-        k->mouseUp (st::testing::mouseEvent (*k, from.translated (0.0f, -24.0f), 1, mods));
+        k->mouseDrag (st::testing::mouseEvent (*k, from.translated (0.0f, -60.0f), 1, mods));
+        k->mouseUp (st::testing::mouseEvent (*k, from.translated (0.0f, -60.0f), 1, mods));
         return k->getParameter().getValue() - 0.5f;
     };
     const float coarse = travel (0), fine = travel (juce::ModifierKeys::shiftModifier);
-    check (coarse > 0.05f && fine > 0.0f && fine < coarse * 0.3f, "shift drags finely");
+    check (std::abs (coarse - 0.1f) < 0.001f && std::abs (fine - 0.02f) < 0.001f, "60 px are 6 of 60 dB, a fifth of it with Shift");
 
     // the caption turns into the value, also on the dial the hit area is the disc
     auto* dial = w.panel().getDial();
@@ -233,6 +233,48 @@ static test::Suite gestures ("panel gestures", []
         check (std::abs (w.value (ids::band (1, suffix)) - value) < 0.02f * juce::jmax (1.0f, std::abs (value)), juce::String (suffix) + ": typed " + text);
         settle();
     }
+});
+
+static test::Suite fastRelease ("panel release below 5 ms", []
+{
+    Window w;
+    auto* k = w.panel().getKnob ("release");
+    const auto main = ids::band (1, "release"), low = ids::band (1, "release_fast");
+    w.p.param (main).setValueNotifyingHost (w.p.param (main).convertTo0to1 (12.0f));
+    w.p.apvts.copyState();
+    w.p.undoManager.clearUndoHistory();
+    drag (*k, middle (*k), 480.0f, 60);
+    w.run (1.0);
+    check (std::abs (w.p.getBandSettings (1).releaseMs - 0.1f) < 0.001f && k->getShown() < 0.001f, "the knob goes down to 0.1 ms (" + juce::String (w.p.getBandSettings (1).releaseMs, 2) + "), and its arc with it");
+    w.p.apvts.copyState();
+    w.p.undoManager.undo();
+    check (std::abs (w.value (main) - 12.0f) < 0.05f && std::abs (w.value (low) - 5.0f) < 0.001f && ! w.p.undoManager.canUndo(), "one undo step");
+    for (auto& [text, ms] : { std::pair { "0.4 ms", 0.4f }, { "60 ms", 60.0f }, { "2", 2.0f }, { "5", 5.0f } })
+    {
+        k->showTextEntry();
+        auto* field = st::testing::openField (*k);
+        check (field != nullptr, "text field");
+        if (field == nullptr) break;
+        field->setText (text, false);
+        field->onReturnKey();
+        check (std::abs (w.p.getBandSettings (1).releaseMs - ms) < 0.02f, juce::String ("typed ") + text + " is " + juce::String (w.p.getBandSettings (1).releaseMs, 2) + " ms");
+        settle();
+    }
+
+    // the card in the multiview has the same
+    auto strip = w.p.createStripView();
+    strip->setSize (760, st::CardView::openHeight);
+    auto& card = dynamic_cast<st::CardView&> (*strip);
+    card.tick (1.0 / 60.0);
+    bool there = false;
+    for (int i = 0; auto* c = card.getKnob (i); ++i)
+        if (c->getParameter().getParameterID().endsWith ("release"))
+        {
+            drag (*c, middle (*c), 480.0f, 60);
+            const int b = c->getParameter().getParameterID().substring (1, 2).getIntValue() - 1;
+            there = std::abs (w.p.getBandSettings (b).releaseMs - 0.1f) < 0.001f;
+        }
+    check (there, "the card's Release goes down to 0.1 ms too");
 });
 
 static test::Suite undo ("panel undo", []
@@ -305,7 +347,7 @@ static test::Suite footer ("panel footer", []
 {
     Window w;
     auto& f = w.e().getFooter();
-    const juce::StringArray wanted { ids::phase, ids::slope, ids::quality, juce::String(), ids::inputGain, ids::mix, ids::outputGain, ids::bypass };
+    const juce::StringArray wanted { ids::phase, ids::slope, ids::quality, juce::String(), ids::inputGain, ids::mix, ids::outputGain, ids::delta, ids::bypass };
     const auto controls = f.getControls();
     for (int i = 0; i < controls.size(); ++i)
         if (auto* c = dynamic_cast<st::ParameterControl*> (controls[i]))
@@ -333,6 +375,17 @@ static test::Suite footer ("panel footer", []
     auto* bypass = w.e().getFooter().getControls().getLast();
     st::testing::click (*bypass, middle (*bypass));
     check (w.value (ids::bypass) > 0.5f, "bypass switches");
+
+    auto* listen = w.e().getFooter().getControls()[7];
+    st::testing::click (*listen, middle (*listen));
+    check (w.value (ids::delta) > 0.5f, "a click switches Delta on");
+    st::testing::click (*listen, middle (*listen));
+    check (w.value (ids::delta) < 0.5f, "and off");
+    listen->mouseDown (st::testing::mouseEvent (*listen, middle (*listen)));
+    st::pumpMessages (0.6);
+    check (w.value (ids::delta) > 0.5f, "pressed and held it is on");
+    listen->mouseUp (st::testing::mouseEvent (*listen, middle (*listen)));
+    check (w.value (ids::delta) < 0.5f, "until it is let go");
 });
 
 static test::Suite menus ("panel menus", []

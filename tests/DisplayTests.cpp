@@ -334,7 +334,7 @@ static test::Suite pills ("display pill gestures", []
 
     const float threshold = w.band (1).thresholdDb;
     w.drag (pill(), { 0.0f, -30.0f }, alt);
-    check (close (w.band (1).thresholdDb, juce::jmin (0.0f, threshold + 6.0f), 0.3f) && close (w.band (1).gainDb, gain), "Alt-drag = threshold");
+    check (close (w.band (1).thresholdDb, juce::jmin (0.0f, threshold + 3.0f), 0.02f) && close (w.band (1).gainDb, gain), "Alt-drag = threshold, as slowly as its dial");
     w.undo();
     check (close (w.band (1).thresholdDb, threshold), "one undo step");
 
@@ -344,11 +344,32 @@ static test::Suite pills ("display pill gestures", []
     check (close (w.band (1).gainDb, 0.0f), "Cmd-click = gain back to 0");
     check (w.undo() && close (w.band (1).gainDb, gain), "one undo step");
 
+    // Shift in the middle: no jump, and a fifth from there on
+    {
+        const auto at = pill();
+        w.d().mouseDown (st::testing::mouseEvent (w.d(), at));
+        for (int i = 1; i <= 20; ++i) w.d().mouseDrag (st::testing::mouseEvent (w.d(), at + Spot (0.0f, -(float) i)));
+        const float half = w.band (1).gainDb;
+        w.d().mouseDrag (st::testing::mouseEvent (w.d(), at + Spot (0.0f, -20.0f), 1, shift));
+        check (close (w.band (1).gainDb, half, 0.011f), "Shift pressed on the way makes no jump");
+        w.d().mouseDrag (st::testing::mouseEvent (w.d(), at + Spot (0.0f, -40.0f), 1, shift));
+        w.d().mouseUp (st::testing::mouseEvent (w.d(), at + Spot (0.0f, -40.0f), 1, shift));
+        const float slow = w.band (1).gainDb - half, want = BandDisplay::dbForY (BandDisplay::yForDb (half) - 4.0f) - half;
+        check (close (slow, want, 0.011f), "and 20 px are 4 from there on (" + juce::String (slow, 2) + " dB, " + juce::String (want, 2) + " wanted)");
+        w.run();
+        w.undo();
+    }
+
     const float range = w.band (1).rangeDb;
     w.wheel (pill(), 0.25f);
     w.wheel ({ x (450.0f), 300.0f }, 0.25f);
-    check (close (std::abs (w.band (1).rangeDb - range), 3.0f, 0.1f), "wheel over a band = range");
+    check (close (w.band (1).rangeDb - range, 0.4f, 0.011f), "wheel over a band = range, 0.2 dB a notch");
     check (w.undo() && close (w.band (1).rangeDb, range), "one turn = one undo step");
+    w.wheel (pill(), 0.25f, shift);
+    check (close (w.band (1).rangeDb - range, 0.05f, 0.011f), "a quarter of it with Shift");
+    w.d().mouseWheelMove (st::testing::mouseEvent (w.d(), pill()), { 0.0f, 0.5f, false, true, true });
+    check (close (w.band (1).rangeDb - range, 0.05f, 0.011f), "nothing after the fingers have left the trackpad");
+    w.undo();
     const auto before = values (w.p);
     w.wheel ({ x (140.0f), 300.0f }, 0.25f);
     check (changed (before, values (w.p)) == 0, "wheel beside the bands does nothing");

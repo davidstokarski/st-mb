@@ -222,21 +222,25 @@ static test::Suite frozenParameters ("processor: frozen parameters", []
 {
     StMbProcessor p;
     const auto& all = p.getParameters();
-    int index = 0;
+    int index = 0, hint = 1;
     auto compare = [&] (const frozen::Row& row, const juce::String& idPrefix, const juce::String& namePrefix)
     {
         auto* prm = index < all.size() ? dynamic_cast<juce::RangedAudioParameter*> (all[index++]) : nullptr;
         if (prm == nullptr) { check (false, "parameter " + idPrefix + row.id + " is missing"); return; }
         const Seen seen (*prm);
         check (seen.is (row, idPrefix, namePrefix), "parameter " + juce::String (index - 1) + " should be " + idPrefix + row.id + ", it now is " + seen.id + ":\n" + seen.line());
-        check (prm->getVersionHint() == 1 && prm->isAutomatable(), idPrefix + row.id + ": version hint 1, can be automated");
+        check (prm->getVersionHint() == hint && prm->isAutomatable(), idPrefix + row.id + ": version hint " + juce::String (hint) + ", can be automated");
     };
     for (auto& row : frozen::global) compare (row, "", "");
     for (int b = 0; b < kMaxBands; ++b)
         for (auto& row : frozen::band) compare (row, "b" + juce::String (b + 1) + "_", "Band " + juce::String (b + 1) + " ");
+    hint = 2;
+    for (int b = 0; b < kMaxBands; ++b)
+        for (auto& row : frozen::later) compare (row, "b" + juce::String (b + 1) + "_", "Band " + juce::String (b + 1) + " ");
+    for (auto& row : frozen::laterGlobal) compare (row, "", "");
     for (; index < all.size(); ++index)
         if (auto* prm = dynamic_cast<juce::RangedAudioParameter*> (all[index])) check (false, "new parameter " + prm->paramID + ", append it to the list:\n" + Seen (*prm).line());
-    check ((int) std::size (frozen::band) == ids::bandSuffixes.size(), "the list of band suffixes is complete");
+    check ((int) (std::size (frozen::band) + std::size (frozen::later)) == ids::bandSuffixes.size(), "the list of band suffixes is complete");
 });
 
 static test::Suite identity ("processor: identity and layouts", []
@@ -629,7 +633,8 @@ static test::Suite presetSuite ("processor: presets", []
             for (auto& suffix : ids::bandSuffixes)
             {
                 // a value outside the range would be cut without a word
-                const float wanted = (float) property (list[(size_t) i].state, ids::band (b, suffix));
+                // (Init begins as a new instance does: the channels linked by half)
+                const float wanted = name == "Init" && suffix == "link" ? limits::newBandLink : (float) property (list[(size_t) i].state, ids::band (b, suffix));
                 legal = legal && std::abs (wanted - raw (*p, ids::band (b, suffix))) <= 0.006f * juce::jmax (1.0f, std::abs (wanted));
             }
             if (! p->isBandUsed (b)) { gap = true; continue; }
@@ -710,6 +715,53 @@ static test::Suite presetFiles ("processor: user presets", []
     check (std::isfinite (raw (*p, "b2_threshold")) && play (*p, sound, 20).finite, "a preset file with nan in it is repaired");
     file.deleteFile();
     p->presets.rescanUserPresets();
+});
+
+static test::Suite newInstance ("processor: new instance and old sessions", []
+{
+    auto p = make();
+    auto linksAre = [&p] (float percent)
+    {
+        bool all = true;
+        for (int b = 0; b < kMaxBands; ++b) all = all && std::abs (raw (*p, ids::band (b, "link")) - percent) < 0.001f;
+        return all;
+    };
+    check (linksAre (50.0f) && ! p->presets.isModified() && ! p->undoManager.canUndo(), "a new instance links by half, unmodified, with nothing to undo");
+    check (std::abs (p->param ("b1_link").getDefaultValue() - 1.0f) < 1.0e-6f, "the default is the released one");
+    for (int i : { 1, 0 }) p->presets.loadPreset (i);
+    check (p->presets.getCurrentName() == "Init" && linksAre (50.0f) && ! p->presets.isModified(), "so does Init");
+    p->presets.loadPreset (4);
+    check (linksAre (100.0f), "other factory presets link as they did");
+
+    // a session of 0.1.8 has no word for what came later
+    test::designState (*p);
+    setBand (*p, 1, "release", 5.0f);
+    setBand (*p, 1, "release_fast", 0.4f);
+    set (*p, ids::delta, 1.0f);
+    juce::MemoryBlock now;
+    p->getStateInformation (now);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (now.getData(), (int) now.getSize());
+    auto* state = xml->getChildByName ("STATE");
+    for (int i = state->getNumChildElements(); --i >= 0;)
+        if (const auto id = state->getChildElement (i)->getStringAttribute ("id"); id == ids::delta || id.endsWith ("release_fast")) state->removeChildElement (state->getChildElement (i), true);
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary (*xml, old);
+    auto q = make();
+    q->setStateInformation (old.getData(), (int) old.getSize());
+    check (std::abs (q->getBandSettings (1).releaseMs - 5.0f) < 0.001f && ! q->getEngineSettings().delta && std::abs (raw (*q, "b2_link") - 100.0f) < 0.001f, "it gets what it had: 5 ms, the link it says, no Delta");
+    q->setStateInformation (now.getData(), (int) now.getSize());
+    check (std::abs (q->getBandSettings (1).releaseMs - 0.4f) < 0.001f, "a new one comes back with its release");
+    setBand (*q, 1, "release", 60.0f);
+    check (std::abs (q->getBandSettings (1).releaseMs - 60.0f) < 0.01f, "above 5 ms the released parameter is the release");
+
+    // Delta is no part of the sound
+    p->presets.loadPreset (3);
+    check (raw (*p, ids::delta) > 0.5f, "a preset leaves Delta on");
+    p->ab.toggle();
+    set (*p, ids::delta, 0.0f);
+    p->ab.toggle();
+    st::pumpMessages (0.01);
+    check (raw (*p, ids::delta) < 0.5f, "A / B leave it as it is");
 });
 
 static test::Suite abSuite ("processor: A / B and undo", []
@@ -993,6 +1045,7 @@ static test::Suite realTime ("processor: no memory on the audio thread", []
         setBand (*p, band, "used", 1.0f);
         setBand (*p, band, "lookahead", 20.0f * rng.nextFloat());
         set (*p, ids::slope, (float) rng.nextInt (3));
+        set (*p, ids::delta, (float) ((k / 10) % 2));
         watched = true;
         p->processBlock (b, midi);
         if (k % 40 == 0) p->reset();
