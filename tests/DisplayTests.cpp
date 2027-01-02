@@ -169,6 +169,21 @@ static test::Suite bandActions ("band actions", []
     check (! a.pasteSettings (0, "hello"), "other text does nothing");
     check (! a.pasteSettings (0, "<STMBBand ratio="), "nor does half a text");
     check (! a.pasteSettings (7, text), "nor an unused band");
+    // what came after 0.1.8 goes along too, and is not left over from before
+    check (close (s (0).link, 0.5f), "a new band links its channels by half");
+    a.setValue (0, "release", 5.0f, "Release");
+    a.setValue (0, "release_fast", 0.3f, "Release");
+    const auto fast = a.copySettings (0);
+    a.setValue (0, "release_fast", 5.0f, "Release");
+    check (a.pasteSettings (0, fast) && close (s (0).releaseMs, 0.3f), "a release below 5 ms is copied and pasted");
+    check (a.pasteSettings (0, "<STMBBand release=\"5\"/>") && close (s (0).releaseMs, 5.0f), "settings copied by 0.1.8 have none");
+    a.pasteSettings (0, fast);
+    if (const int upper = a.splitBand (0, std::sqrt (s (0).lowHz * s (0).highHz)); upper >= 0)
+    {
+        check (close (s (upper).releaseMs, 0.3f) && close (s (upper).link, s (0).link), "both parts of a split band have it");
+        undo();
+    }
+    else check (false, "the band can be split");
     a.pasteSettings (0, "<STMBBand gain=\"900\" range=\"nan\"/>");
     check (s (0).gainDb <= limits::gainMax && std::isfinite (s (0).rangeDb), "values out of range are limited");
 
