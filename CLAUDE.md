@@ -26,6 +26,12 @@ Plugin-specific notes:
   the output is the delayed input. `Source/dsp/BandShape.*` says how much of a band's gain applies at a frequency: the
   displays draw with it, so it must follow what the engine really does (tests compare them). `Engine::staticGainDb` is
   the curve of a band.
+- Delta (`EngineSettings::delta`) is mix x (input - bands without their fixed Gain), before solo and mute, without the output gain.
+  While it is on, a second set of shelves (or of linear gains) runs beside the sound; while it is off nothing differs from 0.1.8,
+  to the last bit (`--only "sound of 0.1.8"`). `b<n>_release_fast` counts while `b<n>_release` is at its 5 ms
+  (`st::Knob::setLowerRange`). New instances, Init and every added band link their channels by half; the default stays 100 %.
+- Gestures go by the shell's numbers (`ui/Gestures.h`): what lies under the pointer stays there (`st::PointerTrail`), everything else
+  turns like a knob (`st::ValueDrag`), the wheel is `st::WheelTurn`.
 - Processor (`Source/PluginProcessor.*`): the sound is processed in chunks of 64 samples with the parameters read before each.
   Changes of phase, oversampling or latency are noted by the parameter listener (it may run on the audio thread, so it
   posts nothing) and applied by a timer on the message thread: `applyPendingChanges`. `configLock` keeps that apart from

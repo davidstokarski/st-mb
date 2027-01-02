@@ -40,10 +40,10 @@ apart. Right-click a band for everything else, such as splitting it. Every band 
 | **Threshold** | The level where the band starts to work (-60 to 0 dB). |
 | **Range** | The most it may change the level, up to 36 dB. The dotted line in the display. |
 | **Ratio**, **Knee** | How strongly it works (1 to 100, the last step is infinity) and how softly it starts. |
-| **Attack**, **Release**, **Auto** | How fast it follows and lets go; Auto adapts the release to the sound. |
+| **Attack**, **Release**, **Auto** | How fast it follows and lets go; Auto adapts the release to the sound. Release goes down to 0.1 ms: below 5 ms the same knob moves a second parameter, so automation from older versions means what it did. |
 | **Lookahead** | Up to 20 ms, so fast hits are caught in time. Adds latency. |
 | **Gain** | Turns the whole band up or down, up to 24 dB. |
-| **Link**, **Channels** | How much both sides move together, and whether the band works on Stereo, Mid, Side, Left or Right. |
+| **Link**, **Channels** | How much both sides move together (50 % in a new band), and whether the band works on Stereo, Mid, Side, Left or Right. |
 | **Listens to** | The band itself, a range of its own, or the side-chain input (the band's range there, or a range of its own). |
 | **Solo**, **Mute**, power | Hear the band alone, take it out, or leave its range untouched. |
 
@@ -52,11 +52,13 @@ apart. Right-click a band for everything else, such as splitting it. Every band 
 - **Phase**: Zero Latency, or Linear Phase (adds latency).
 - **Slope** of the band edges: 12, 24 or 48 dB per octave.
 - **Oversampling**: off, 2x or 4x, for very fast attack and release times.
-- **In**, **Mix**, **Out** and **Bypass**. Latency is reported to the host, and Mix and Bypass are aligned to it.
+- **In**, **Mix**, **Out** and **Bypass**. **Delta** plays only what the bands' dynamics take away or add, without their Gain and
+  without Out: click to switch it, or press and hold to listen until you let go. Solo and Mute work on it too; presets and A/B leave
+  it alone. Latency is reported to the host, and Mix and Bypass are aligned to it.
 - The display shows the spectrum in the colours of the bands, the gain line, and the live gain change of each band as
   threads between the line and where the level is at that moment.
-- Gestures, as everywhere in the family: drag to change, Shift to drag finely, double-click to type a value, Cmd-click
-  (Ctrl-click on Windows) to reset, right-click for the menu.
+- Gestures, as everywhere in the family: drag to change, Shift to drag finely, the wheel for small steps (0.2 dB a notch),
+  double-click to type a value, Cmd-click (Ctrl-click on Windows) to reset, right-click for the menu.
 
 ## Presets
 
