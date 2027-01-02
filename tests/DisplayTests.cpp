@@ -547,6 +547,27 @@ static test::Suite handles ("display handles like knobs", []
     st::WheelTurn::endAny();
     w.undo();
 
+    // a value still in its field counts before the next handle is taken: an edge stops at where its neighbour has gone
+    for (int how = 0; how < 3; ++how)
+    {
+        st::ValueEntry::closeAny();
+        w.run();
+        w.p.apvts.copyState();
+        w.p.undoManager.clearUndoHistory();
+        w.doubleClick (how == 2 ? d.getPillBounds (1).getCentre() : line (110.0f));
+        auto* field = st::testing::openField (d);
+        check (field != nullptr, "a field");
+        if (field == nullptr) break;
+        field->setText (how == 2 ? "6" : "150", false);
+        if (how == 0) w.drag (line (200.0f), { x (100.0f) - x (200.0f), 0.0f });
+        else if (how == 1) for (int i = 0; i < 40; ++i) w.wheel (line (200.0f), -0.25f);
+        else w.drag (d.getPillBounds (1).getCentre(), { 0.0f, 20.0f });
+        if (how == 2) check (w.band (1).gainDb < 5.0f && w.band (1).gainDb > 3.0f, "a pill is dragged on from the gain that was typed (" + juce::String (w.band (1).gainDb, 2) + ")");
+        else check (closeHz (w.band (0).highHz, 150.0f) && closeHz (w.band (1).lowHz, 150.0f), juce::String (how == 0 ? "dragged" : "turned") + " against an edge just typed it stops there (" + juce::String (w.band (1).lowHz, 1) + ")");
+        st::WheelTurn::endAny();
+        check (w.undo() && w.undo() && changed (start, values (w.p)) == 0, "two undo steps");
+    }
+
     // the whole listening range has two values, so there is nothing to type
     const auto bar = [&] { return d.getListenBounds().getCentre(); };
     for (int how = 0; how < 3; ++how)

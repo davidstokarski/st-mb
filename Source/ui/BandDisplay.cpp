@@ -1308,6 +1308,7 @@ void BandDisplay::mouseExit (const juce::MouseEvent&)
 void BandDisplay::mouseDown (const juce::MouseEvent& e)
 {
     letGo();
+    st::ValueEntry::closeAny();                         // what was typed moves handles and limits: before they are looked at
     pointer = e.position;
     if (e.getNumberOfClicks() > 1 && clickSpent) { pressed = {}; return; }
     clickSpent = false;
@@ -1525,7 +1526,11 @@ void BandDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
     if (! wheel.goesOn (e) || wheelOn.band < 0)
     {
         wheelOn = hitAt (e.position);
-        if (isEdge (wheelOn)) wheelEdge = edgeAt (wheelOn);
+        if (isEdge (wheelOn))
+        {
+            if (! juce::exactlyEqual (st::feel::wheelSteps (e, w), 0.0f)) st::ValueEntry::closeAny();      // (what was typed may be its limit)
+            wheelEdge = edgeAt (wheelOn);
+        }
     }
     if (wheelOn.band >= 0 && drag == Drag::none && proc.isBandUsed (wheelOn.band)) turnWheelOn (wheelOn, e, w);
 }
