@@ -589,6 +589,50 @@ static test::Suite rough ("display in any state", []
     check (host.open.empty(), "closing the window in the middle of a drag ends the host's gesture");
 });
 
+/** The wheel as it comes from the system: a band stays in hand while its handles move and the mouse rests. */
+static test::Suite resting ("display wheel under a resting mouse", []
+{
+    Window w (test::designState);
+    w.ed->setVisible (true);
+    w.ed->addToDesktop (juce::ComponentPeer::windowIsTemporary);
+    st::pumpMessages (0.06);
+    w.run();
+    auto only = [&] (const std::vector<float>& before, int band)
+    {
+        const auto after = values (w.p);
+        const int i = w.p.param (ids::band (band, "range")).getParameterIndex();
+        return changed (before, after) == 1 && std::abs (after[(size_t) i] - before[(size_t) i]) > 1.0e-5f;
+    };
+    for (const int mods : { 0, shift })
+        for (const int b : { 1, 2, 1 })
+        {
+            const float way = mods == 0 ? 12.0f : 3.0f;
+            test::setBand (w.p, b, "range", 4.0f);
+            w.run();
+            const auto before = values (w.p);
+            st::testing::turnWheel (*w.ed, w.d(), w.d().getPillBounds (b).getCentre(), 60, mods, [&w] { w.run (2); });
+            check (close (w.band (b).rangeDb, 4.0f + way, 0.03f) && only (before, b), "60 notches on the pill of band " + juce::String (b + 1) + ": " + juce::String (w.band (b).rangeDb - 4.0f, 2) + " dB, all its own");
+        }
+
+    // the band goes while the wheel turns it
+    const auto pill = w.d().getPillBounds (1).getCentre();
+    st::testing::turnWheel (*w.ed, w.d(), pill, 1, 0, [&w] { w.run (1); });
+    test::setBand (w.p, 1, "used", 0);
+    const float range = w.band (1).rangeDb;
+    st::testing::turnWheel (*w.ed, w.d(), pill, 5, 0, [&w] { w.run (1); });
+    check (juce::exactlyEqual (w.band (1).rangeDb, range), "a band that has gone isn't turned");
+    w.ed->removeFromDesktop();
+});
+
+static test::Suite untouched ("text fields left as they are", []
+{
+    Window w (test::designState);
+    w.e().selectBand (1);
+    w.run();
+    const int tried = st::testing::checkUntouchedFields (*w.ed, check);
+    check (tried == 12, juce::String (tried) + " values have a text field");
+});
+
 static test::Suite closing ("display and panel closed while held", []
 {
     struct Gestures : juce::AudioProcessorParameter::Listener
@@ -618,4 +662,34 @@ static test::Suite closing ("display and panel closed while held", []
         check (w.p.apvts.getRawParameterValue (ids::delta)->load() < 0.5f, what + ": nothing is left listening");
         for (auto* q : w.p.getParameters()) q->removeListener (&g);
     }
+
+    // and every knob, number and switch of the panel and the footer (a menu would open)
+    int tried = 0;
+    for (int which = 0; which <= tried; ++which)
+    {
+        Window w (test::designState);
+        w.e().selectBand (1);
+        w.run();
+        juce::Array<st::ParameterControl*> all;
+        std::function<void (juce::Component&)> collect = [&] (juce::Component& in)
+        {
+            if (auto* c = dynamic_cast<st::ParameterControl*> (&in); c != nullptr && dynamic_cast<st::Dropdown*> (&in) == nullptr) all.add (c);
+            for (auto* child : in.getChildren()) collect (*child);
+        };
+        collect (w.e().getPanel());
+        collect (w.e().getFooter());
+        if (which >= all.size()) break;
+        tried = all.size();
+        Gestures g;
+        for (auto* q : w.p.getParameters()) q->addListener (&g);
+        auto& c = *all[which];
+        const auto name = c.getParameter().getName (64);
+        const auto at = c.getLocalBounds().toFloat().getCentre();
+        c.mouseDown (st::testing::mouseEvent (c, at));
+        c.mouseDrag (st::testing::mouseEvent (c, at.translated (3.0f, -12.0f)));
+        w.ed.reset();
+        check (g.open == 0, name + ": " + juce::String (g.open) + " gestures open after the window has closed");
+        for (auto* q : w.p.getParameters()) q->removeListener (&g);
+    }
+    check (tried >= 15, juce::String (tried) + " controls tried");
 });

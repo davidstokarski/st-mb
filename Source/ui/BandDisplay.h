@@ -159,6 +159,7 @@ private:
     int edgeLower = -1, edgeUpper = -1;                      // the bands whose high / low edge is dragged
     std::vector<juce::RangedAudioParameter*> touched;        // parameters with an open host gesture
     st::WheelTurn wheel;
+    int wheelBand = -1;                                      // the band its turn began on
 
     Hit hitAt (juce::Point<float>) const;
     void setHover (Hit);

@@ -1472,9 +1472,13 @@ void BandDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 
 void BandDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const auto h = hitAt (e.position);
-    if (h.band < 0 || drag != Drag::none || (h.target != Target::pill && h.target != Target::body && h.target != Target::edgeLow && h.target != Target::edgeHigh && h.target != Target::joint)) return;
-    wheel.turn (proc.param (ids::band (h.band, "range")), &proc.undoManager, e, w);
+    if (! wheel.goesOn (e) || wheelBand < 0)
+    {
+        const auto h = hitAt (e.position);
+        wheelBand = h.target == Target::pill || h.target == Target::body || h.target == Target::edgeLow || h.target == Target::edgeHigh || h.target == Target::joint ? h.band : -1;
+    }
+    if (wheelBand >= 0 && drag == Drag::none && proc.getBandSettings (wheelBand).used)
+        wheel.turn (proc.param (ids::band (wheelBand, "range")), &proc.undoManager, e, w);
 }
 
 bool BandDisplay::keyPressed (const juce::KeyPress& key)
